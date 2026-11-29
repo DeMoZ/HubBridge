@@ -30,7 +30,7 @@ mod phone;
 pub use phone::ADVICE_KEYS;
 use phone::{AdviceView, OtherPhone, PairingGate, PathStep, Verdict};
 mod reconnect;
-use reconnect::{BridgeCheck, Down};
+use reconnect::{BridgeCheck, Down, LinkMemory, Restore};
 
 /// Sends a script to the page (the window lives on the main thread).
 pub type Push = Arc<dyn Fn(String) + Send + Sync>;
@@ -220,6 +220,8 @@ pub struct PhoneView {
     pub bridge: Option<&'static str>,
     /// When the window last started the phone app by itself (Unix milliseconds).
     pub auto_started_ms: Option<u64>,
+    /// ADB over Wi-Fi is being switched back on through the cable.
+    pub wifi_restoring: bool,
 }
 
 impl PhoneView {
@@ -235,6 +237,7 @@ impl PhoneView {
             wifi_refused: false,
             bridge: None,
             auto_started_ms: None,
+            wifi_restoring: false,
         }
     }
 }
@@ -647,6 +650,10 @@ pub struct App {
     down: Mutex<Down>,
     /// What adb said about each phone's bridge, by phone key.
     checks: Mutex<HashMap<String, BridgeCheck>>,
+    /// What is remembered about adb transports and links so that brief drops do not show.
+    link_memory: Mutex<LinkMemory>,
+    /// ADB over Wi-Fi restores over the cable, by phone key.
+    restores: Mutex<HashMap<String, Restore>>,
 }
 
 /// A device id reserved for a starting bridge; released when dropped.
@@ -732,6 +739,8 @@ impl App {
             retry_reset: AtomicBool::new(false),
             down: Mutex::new(Down::default()),
             checks: Mutex::new(HashMap::new()),
+            link_memory: Mutex::new(LinkMemory::default()),
+            restores: Mutex::new(HashMap::new()),
         });
         lock(&app.model).conn.state = "idle".into();
         app.start_background();
@@ -912,6 +921,7 @@ impl App {
             );
         }
         lock(&self.facts).retain(|s, _| list.iter().any(|d| &d.serial == s && d.state == "device"));
+        let remembered = self.remember_transports(&list);
 
         // Group transports by phone.
         let facts = lock(&self.facts).clone();
@@ -920,7 +930,12 @@ impl App {
         let mut phones: Vec<PhoneView> = Vec::new();
         for d in &list {
             let f = facts.get(&d.serial).cloned().unwrap_or_default();
-            let key = f.phone_serial.clone().unwrap_or_else(|| d.serial.clone());
+            // A transport that just stopped being ready is still its phone's.
+            let key = f
+                .phone_serial
+                .clone()
+                .or_else(|| remembered.get(&d.serial).cloned())
+                .unwrap_or_else(|| d.serial.clone());
             let t = TransportView {
                 serial: d.serial.clone(),
                 state: d.state.clone(),
@@ -955,6 +970,8 @@ impl App {
                 lock(&self.refused).remove(a);
             }
         }
+        self.restore_wifi_over_cable(&mut phones);
+        self.hold_links(&mut phones);
 
         let view = AdbView {
             found,

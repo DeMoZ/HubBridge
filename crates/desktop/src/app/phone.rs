@@ -2,10 +2,10 @@
 //! the order of paths, when to ask for pairing, when to start the phone app over adb, why a
 //! connection fails (the advice), and the wait between attempts.
 
-use std::net::{IpAddr, SocketAddr};
+use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::time::{Duration, Instant};
 
-use hubbridge_host::adb::BridgeState;
+use hubbridge_host::adb::{BridgeState, TCPIP_PORT};
 use hubbridge_host::lan::{Iface, is_local_lan};
 use hubbridge_host::{ConnectErrorKind, error_kind};
 use hubbridge_link::LinkError;
@@ -13,7 +13,7 @@ use serde::Serialize;
 use serde_json::{Value, json};
 use tokio::sync::Notify;
 
-use super::{PhoneView, is_ip_port};
+use super::{LinkView, PhoneView, is_ip_port};
 
 /// How long the window must have been without its phone before it asks the bridge's state
 /// over adb and starts it by itself.
@@ -24,6 +24,12 @@ pub const AUTO_START_EVERY: Duration = Duration::from_secs(60);
 pub const BRIDGE_CHECK_EVERY: Duration = Duration::from_secs(6);
 /// A problem shorter than this gets no cause sentence.
 pub const PROBLEM_DELAY: Duration = Duration::from_secs(3);
+/// The cable must have been ready this long before ADB over Wi-Fi is restored through it.
+pub const RESTORE_SETTLE: Duration = Duration::from_secs(10);
+/// At most one such restore in this time, per phone.
+pub const RESTORE_EVERY: Duration = Duration::from_secs(60);
+/// A link that was ready stays shown as ready this long: adbd restarts drop transports briefly.
+pub const LINK_GRACE: Duration = Duration::from_secs(3);
 /// This many closes after the hello in a row mean the key is not accepted.
 const CLOSES_BEFORE_PAIRING: u32 = 3;
 
@@ -185,6 +191,88 @@ pub fn should_auto_start(
         && *state != BridgeState::Running
         && not_connected_since.is_some_and(|t| now.saturating_duration_since(t) >= AUTO_START_AFTER)
         && last_auto.is_none_or(|t| now.saturating_duration_since(t) >= AUTO_START_EVERY)
+}
+
+// ---------------------------------------------------------------------------------------
+// ADB over Wi-Fi back over the cable
+// ---------------------------------------------------------------------------------------
+
+/// Whether to bring ADB over Wi-Fi back now: it was on for this phone (`saved_wifi`), the
+/// phone is on the cable and has no network transport, and no restore runs or ran lately.
+pub fn should_restore(
+    now: Instant,
+    saved_wifi: bool,
+    usb_ready_since: Option<Instant>,
+    has_network: bool,
+    running: bool,
+    last_check: Option<Instant>,
+) -> bool {
+    saved_wifi
+        && !has_network
+        && !running
+        && usb_ready_since.is_some_and(|t| now.saturating_duration_since(t) >= RESTORE_SETTLE)
+        && last_check.is_none_or(|t| now.saturating_duration_since(t) >= RESTORE_EVERY)
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RestoreAction {
+    /// adbd already listens on the port: connecting is enough, and restarting it would
+    /// drop every transport.
+    Connect(Ipv4Addr),
+    /// Switch adbd to TCP over the cable.
+    Tcpip,
+    /// The phone has no Wi-Fi address.
+    Nothing,
+}
+
+/// `port_prop` is the phone's `service.adb.tcp.port`.
+pub fn restore_action(port_prop: &str, ip: Option<Ipv4Addr>) -> RestoreAction {
+    match ip {
+        None => RestoreAction::Nothing,
+        Some(ip) if port_prop.trim() == TCPIP_PORT.to_string() => RestoreAction::Connect(ip),
+        Some(_) => RestoreAction::Tcpip,
+    }
+}
+
+// ---------------------------------------------------------------------------------------
+// Link chips that do not flicker
+// ---------------------------------------------------------------------------------------
+
+/// A link as it was when last ready, and when that was.
+#[derive(Debug, Clone)]
+pub struct HeldLink {
+    link: LinkView,
+    ready_at: Instant,
+}
+
+/// What the chips show: a link that stopped being ready (or vanished from adb's list) less
+/// than [`LINK_GRACE`] ago is still shown as it was. Returns the chips, USB first, and what
+/// to hold for the next call.
+pub fn debounce_links(prev: &[HeldLink], now_links: &[LinkView], now: Instant) -> (Vec<LinkView>, Vec<HeldLink>) {
+    let mut shown = Vec::new();
+    let mut held = Vec::new();
+    for kind in ["usb", "wifi"] {
+        let current = now_links.iter().find(|l| l.kind == kind);
+        let before = prev
+            .iter()
+            .find(|h| h.link.kind == kind && now.saturating_duration_since(h.ready_at) < LINK_GRACE);
+        match (current, before) {
+            (Some(link), _) if link.ready => {
+                shown.push(link.clone());
+                held.push(HeldLink {
+                    link: link.clone(),
+                    ready_at: now,
+                });
+            }
+            (_, Some(before)) => {
+                shown.push(before.link.clone());
+                held.push(before.clone());
+            }
+            (Some(link), None) => shown.push(link.clone()),
+            (None, None) => {}
+        }
+    }
+    (shown, held)
 }
 
 // ---------------------------------------------------------------------------------------
@@ -487,6 +575,72 @@ mod tests {
         assert!(go(at(5), Some(start), true, true, &BridgeState::Unknown, None));
         assert!(!go(at(64), Some(start), true, true, &stopped, Some(at(5))));
         assert!(go(at(65), Some(start), true, true, &stopped, Some(at(5))));
+    }
+
+    #[test]
+    fn a_restore_needs_every_condition() {
+        let start = Instant::now();
+        let at = |secs| start + Duration::from_secs(secs);
+        let go = |now, saved, since, network, running, last| should_restore(now, saved, since, network, running, last);
+        assert!(go(at(10), true, Some(start), false, false, None));
+        // It was never on for this phone.
+        assert!(!go(at(10), false, Some(start), false, false, None));
+        // No cable, or not settled yet.
+        assert!(!go(at(10), true, None, false, false, None));
+        assert!(!go(at(9), true, Some(start), false, false, None));
+        // ADB over the network is there.
+        assert!(!go(at(10), true, Some(start), true, false, None));
+        assert!(!go(at(10), true, Some(start), false, true, None));
+        assert!(!go(at(69), true, Some(start), false, false, Some(at(10))));
+        assert!(go(at(70), true, Some(start), false, false, Some(at(10))));
+    }
+
+    #[test]
+    fn adbd_is_restarted_only_when_it_does_not_listen_yet() {
+        let ip = Ipv4Addr::new(192, 168, 1, 108);
+        assert_eq!(restore_action("5555\n", Some(ip)), RestoreAction::Connect(ip));
+        assert_eq!(restore_action("", Some(ip)), RestoreAction::Tcpip);
+        assert_eq!(restore_action("-1", Some(ip)), RestoreAction::Tcpip);
+        assert_eq!(restore_action("5555", None), RestoreAction::Nothing);
+        assert_eq!(restore_action("", None), RestoreAction::Nothing);
+    }
+
+    fn link(kind: &'static str, ready: bool) -> LinkView {
+        LinkView {
+            kind,
+            ready,
+            state: if ready { "device" } else { "offline" }.into(),
+            serials: vec![kind.into()],
+            hint: None,
+        }
+    }
+
+    #[test]
+    fn a_short_blip_is_not_shown() {
+        let start = Instant::now();
+        let at = |ms| start + Duration::from_millis(ms);
+        let ready = [link("usb", true), link("wifi", true)];
+        let (shown, held) = debounce_links(&[], &ready, at(0));
+        assert_eq!(shown, ready);
+        // One transport goes offline, the other leaves adb's list.
+        let (shown, held) = debounce_links(&held, &[link("wifi", false)], at(2000));
+        assert_eq!(shown, ready);
+        let (shown, _) = debounce_links(&held, &ready, at(2900));
+        assert_eq!(shown, ready);
+    }
+
+    #[test]
+    fn a_longer_drop_is_shown() {
+        let start = Instant::now();
+        let at = |ms| start + Duration::from_millis(ms);
+        let (_, held) = debounce_links(&[], &[link("usb", true), link("wifi", true)], at(0));
+        let (_, held) = debounce_links(&held, &[link("wifi", false)], at(2000));
+        let (shown, held) = debounce_links(&held, &[link("wifi", false)], at(3000));
+        assert_eq!(shown, [link("wifi", false)]);
+        assert!(held.is_empty());
+        // A link that never was ready is shown as it is, at once.
+        let (shown, _) = debounce_links(&[], &[link("usb", false)], at(0));
+        assert_eq!(shown, [link("usb", false)]);
     }
 
     fn facts<'a>() -> Facts<'a> {

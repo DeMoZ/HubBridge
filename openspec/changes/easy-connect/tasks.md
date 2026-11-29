@@ -443,7 +443,7 @@ Rules for every task:
     in Terminal.
   - Verify it works. Record the prompt behavior in `docs/LIMITATIONS.md` §5, replacing the "adb after quitting
     the app" bullet, and tick the ROADMAP "spawning the adb server disclaimed" item.
-- [ ] 8.3 Cable recovery (D13).
+- [x] 8.3 Cable recovery (D13).
   - Add a pure `should_restore(now, saved_wifi: bool, usb_ready_since: Option<Instant>, has_network: bool,
     running: bool, last_check: Option<Instant>) -> bool` (10 s settle, 60 s interval).
   - In `poll_adb`, run the restore: `getprop service.adb.tcp.port` and `wifi_ip` over USB; when the port is
@@ -451,7 +451,7 @@ Rules for every task:
     `PhoneView.wifi_restoring` while it runs.
   - Verify: unit tests for each condition of `should_restore`, plus a pure `restore_action(port_prop, ip) ->
     Connect | Tcpip | Nothing` test (port "5555" → Connect, "" → Tcpip, no IP → Nothing).
-- [ ] 8.4 Page and texts for stage 3.
+- [x] 8.4 Page and texts for stage 3.
   - `wifiRestoring` note (en, ru): "Switching ADB over Wi-Fi back on through the cable…".
   - Link chips keep a ready state for 3 s after a transport goes not ready, so adbd restarts don't flash a
     warning. Do this in the controller, with a pure `debounce_links(prev, now_links, now)`.

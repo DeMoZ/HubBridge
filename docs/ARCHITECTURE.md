@@ -167,6 +167,12 @@ Java `UsbDeviceConnection` API does not offer at all, without a JNI hop per pack
   `bridge_not_running`, `bridge_off`, `not_installed`, `local_network`, `pairing_lost`,
   `app_too_old`, `app_too_new` and `other_phone`. `open_local_network_settings` opens only the fixed
   Local Network address.
+- ADB over Wi-Fi over the cable: for a phone it was turned on for, with a ready USB transport and
+  no ready network one for 10 s, the window reads `service.adb.tcp.port` and the Wi-Fi address over
+  USB, then only runs `adb connect` when adbd already listens on 5555 and `adb tcpip` otherwise (at
+  most once a minute; `PhoneView.wifi_restoring`). The link chips keep a ready state for 3 s after a
+  transport drops or leaves adb's list (`debounce_links`), so adbd restarts flash no warning;
+  actions always use what is ready now.
 - One-shot events go through the same model push as everything else. `update.offer` is a counter:
   the page opens the update sheet when it sees the value grow. `update.failed_launch` (the process
   got `--update-failed`) makes the page show its toast once.

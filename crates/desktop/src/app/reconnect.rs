@@ -2,18 +2,19 @@
 //! between a paired phone and its adb identity, the cause sentence, starting the phone app
 //! over adb and waking the connection loop.
 
+use std::collections::HashMap;
 use std::process::Command;
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
 use std::time::{Duration, Instant};
 
 use hubbridge_host::ConnectErrorKind;
-use hubbridge_host::adb::{self, BridgeState, StartOutcome};
+use hubbridge_host::adb::{self, AdbDevice, BridgeState, StartOutcome};
 use hubbridge_host::install::InstallReport;
 use hubbridge_host::lan;
 use serde_json::json;
 
-use super::phone::{self, AdbPhone, Facts};
+use super::phone::{self, AdbPhone, Facts, HeldLink, RestoreAction};
 use super::{App, Model, PhoneView, Target, lock, now_ms, short};
 
 /// Why the target is not connected, for the cause sentence.
@@ -21,6 +22,23 @@ use super::{App, Model, PhoneView, Target, lock, now_ms, short};
 pub(super) struct Down {
     pub since: Option<Instant>,
     pub error: Option<ConnectErrorKind>,
+}
+
+/// Kept between adb polls so that a transport that drops for a moment shows no warning.
+#[derive(Debug, Default)]
+pub(super) struct LinkMemory {
+    /// The phone of each transport serial, and when adb last listed that serial.
+    transports: HashMap<String, (String, Instant)>,
+    /// The links that were ready lately, by phone key.
+    held: HashMap<String, Vec<HeldLink>>,
+}
+
+/// The state of restoring one phone's ADB over Wi-Fi.
+#[derive(Debug, Default)]
+pub(super) struct Restore {
+    usb_ready_since: Option<Instant>,
+    last_check: Option<Instant>,
+    running: bool,
 }
 
 /// What adb said about a phone's bridge, and what the window did about it.
@@ -96,6 +114,132 @@ impl App {
     pub(super) fn toast_key(&self, kind: &str, key: &str, args: serde_json::Value) {
         let toast = json!({ "key": key, "args": args });
         (self.push)(format!("window.onToast&&window.onToast({kind:?},{toast});"));
+    }
+
+    // --- brief drops ---------------------------------------------------------------------
+
+    /// Which phone each serial in adb's list belonged to when it was last ready.
+    pub(super) fn remember_transports(&self, list: &[AdbDevice]) -> HashMap<String, String> {
+        let now = Instant::now();
+        let facts = lock(&self.facts);
+        let mut memory = lock(&self.link_memory);
+        for d in list {
+            match facts.get(&d.serial).and_then(|f| f.phone_serial.clone()) {
+                Some(phone) => {
+                    memory.transports.insert(d.serial.clone(), (phone, now));
+                }
+                None => {
+                    if let Some(known) = memory.transports.get_mut(&d.serial) {
+                        known.1 = now;
+                    }
+                }
+            }
+        }
+        memory
+            .transports
+            .retain(|_, (_, listed)| now.duration_since(*listed) < phone::LINK_GRACE);
+        memory
+            .transports
+            .iter()
+            .map(|(serial, (phone, _))| (serial.clone(), phone.clone()))
+            .collect()
+    }
+
+    /// Hold the link chips for a moment; actions keep using what is ready now.
+    pub(super) fn hold_links(&self, phones: &mut [PhoneView]) {
+        let now = Instant::now();
+        let mut memory = lock(&self.link_memory);
+        let mut held = HashMap::new();
+        for p in phones {
+            let before = memory.held.get(&p.key).map_or(&[][..], Vec::as_slice);
+            let (shown, keep) = phone::debounce_links(before, &p.links, now);
+            p.links = shown;
+            held.insert(p.key.clone(), keep);
+        }
+        memory.held = held;
+    }
+
+    // --- ADB over Wi-Fi back over the cable ----------------------------------------------
+
+    /// After a reboot adbd no longer listens on the network: with the cable in, it is
+    /// switched back without the user pressing anything.
+    pub(super) fn restore_wifi_over_cable(self: &Arc<Self>, phones: &mut [PhoneView]) {
+        let now = Instant::now();
+        let saved = lock(&self.settings).adb_wifi.clone();
+        let mut restores = lock(&self.restores);
+        // A phone that left adb's list is no longer on the cable.
+        for (key, r) in restores.iter_mut() {
+            if !phones.iter().any(|p| &p.key == key) {
+                r.usb_ready_since = None;
+            }
+        }
+        for p in phones {
+            let ready = |network: bool| {
+                p.transports
+                    .iter()
+                    .find(|t| t.network == network && t.state == "device")
+            };
+            let usb = ready(false).map(|t| t.serial.clone());
+            let has_network = ready(true).is_some();
+            let r = restores.entry(p.key.clone()).or_default();
+            r.usb_ready_since = usb.as_ref().map(|_| r.usb_ready_since.unwrap_or(now));
+            let due = phone::should_restore(
+                now,
+                saved.contains_key(&p.key),
+                r.usb_ready_since,
+                has_network,
+                r.running,
+                r.last_check,
+            );
+            if let Some(serial) = usb.filter(|_| due) {
+                r.running = true;
+                r.last_check = Some(now);
+                let me = Arc::clone(self);
+                let key = p.key.clone();
+                self.rt.spawn(async move {
+                    me.restore_wifi(&key, &serial).await;
+                    if let Some(r) = lock(&me.restores).get_mut(&key) {
+                        r.running = false;
+                    }
+                });
+            }
+            p.wifi_restoring = r.running;
+        }
+    }
+
+    async fn restore_wifi(&self, key: &str, usb_serial: &str) {
+        // Asked first, so that a listening adbd is not restarted. Without an answer nothing
+        // is done.
+        let port = adb::adb_with_timeout(
+            Some(usb_serial),
+            &["shell", "getprop", "service.adb.tcp.port"],
+            Duration::from_secs(5),
+        )
+        .await;
+        let Ok(port) = port else { return };
+        let ip = adb::wifi_ip(usb_serial).await.ok();
+        let restored = match phone::restore_action(&port, ip) {
+            RestoreAction::Connect(ip) => {
+                let addr = format!("{ip}:{}", adb::TCPIP_PORT);
+                adb::connect(&addr).await.map(|()| addr)
+            }
+            RestoreAction::Tcpip => adb::enable_wifi(usb_serial).await,
+            RestoreAction::Nothing => return,
+        };
+        match restored {
+            Ok(addr) => {
+                lock(&self.refused).remove(&addr);
+                let mut s = lock(&self.settings);
+                // Only while it is still wanted; the address may be a new one.
+                if let Some(saved) = s.adb_wifi.get_mut(key)
+                    && *saved != addr
+                {
+                    *saved = addr;
+                    s.save();
+                }
+            }
+            Err(e) => tracing::warn!("ADB over Wi-Fi back over the cable: {e:#}"),
+        }
     }
 
     // --- which phone ---------------------------------------------------------------------

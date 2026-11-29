@@ -585,6 +585,7 @@ const I18N = {
     phoneStartFailed: "Couldn't start HubBridge on the phone: {err}",
     phoneStartNoAdb: "adb doesn't see the phone any more.",
     yourPhones: "Your phones",
+    wifiRestoring: "Switching ADB over Wi-Fi back on through the cable…",
   },
   ru: {
     network: "В этой сети", byAddress: "Подключиться по IP-адресу", connect: "Подключить", adb: "USB и ADB",
@@ -665,6 +666,7 @@ const I18N = {
     phoneStartFailed: "Не удалось запустить HubBridge на телефоне: {err}",
     phoneStartNoAdb: "adb больше не видит телефон.",
     yourPhones: "Ваши телефоны",
+    wifiRestoring: "Снова включаю ADB по Wi-Fi через кабель…",
   },
 };
 const LANG = (navigator.language || "en").toLowerCase().startsWith("ru") ? "ru" : "en";
@@ -795,7 +797,8 @@ function renderPhones() {
     const usb = p.transports.find((x) => !x.network && x.state === "device");
     const chips = p.links.map((l) =>
       `<span class="chip ${l.ready ? "ok" : "warn"}" title="${esc(l.serials.join("\n"))}">${t(l.kind === "wifi" ? "wifiT" : "usbT")}${l.ready ? "" : " · " + esc(l.state)}</span>`).join("");
-    const hints = [...new Set(p.transports.map((x) => x.hint).filter(Boolean))].map((h) => `<div class="sub">${esc(h)}</div>`).join("");
+    // From the chips, so that a drop too short to change a chip shows no hint either.
+    const hints = [...new Set(p.links.map((l) => l.hint).filter(Boolean))].map((h) => `<div class="sub">${esc(h)}</div>`).join("");
     const acts = [];
     if (any) {
       acts.push(btn(p.app_version ? t("updateApp") : t("installApp"), data({ act: "install", serial: any }), "small" + (p.app_version ? "" : " primary"), M.busy.includes("install:" + any)));
@@ -806,7 +809,7 @@ function renderPhones() {
     return `<div class="card">
       <div class="row"><span class="name" title="${esc(p.model ?? p.key)}">${esc(p.model ?? p.key)}</span>${chips}</div>
       <div class="sub">${p.app_version ? t("appV", { v: esc(p.app_version) }) : t("notInstalled")}${p.wifi_addr ? ` · <span class="mono sel">${esc(p.wifi_addr)}</span>` : ""}</div>
-      ${hints}${p.wifi_refused ? `<div class="sub warnline">${t("wifiRefused")}</div>` : ""}${phoneNotes(p)}
+      ${hints}${p.wifi_restoring ? `<div class="sub" role="status">${t("wifiRestoring")}</div>` : p.wifi_refused ? `<div class="sub warnline">${t("wifiRefused")}</div>` : ""}${phoneNotes(p)}
       <div class="row">${acts.join("")}</div></div>`;
   }).join(""));
 }
