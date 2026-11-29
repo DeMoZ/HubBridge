@@ -140,7 +140,24 @@ class MainActivity : Activity() {
     /** Also on the way back from the battery request. */
     override fun onResume() {
         super.onResume()
+        startIfLeftOn()
         render()
+    }
+
+    /**
+     * A bridge that is on and not running (after a force stop, or a kill with no restart by
+     * Android, or a refused start) is started from here: a screen in front may start it.
+     */
+    private fun startIfLeftOn() {
+        val decision = StartRules.decide(Trigger.APP_OPENED, BridgePrefs(this).load())
+        if (!StartRules.receiverActs(decision, BridgeService.isRunning)) return
+        try {
+            startForegroundService(BridgeService.triggerIntent(this, Trigger.APP_OPENED))
+        } catch (e: IllegalStateException) {
+            BridgeService.startRefused(this, e)
+        } catch (e: SecurityException) {
+            BridgeService.startRefused(this, e)
+        }
     }
 
     override fun onStop() {

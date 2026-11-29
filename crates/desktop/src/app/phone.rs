@@ -213,7 +213,8 @@ pub async fn wait_retry(wake: &Notify, backoff: Duration) -> bool {
 
 /// Whether to send an automatic start now. A bridge seen turned off gets one request, which
 /// the phone ignores, and no more while it stays off (`asked_while_off`): each one opens the
-/// app's invisible screen on the phone and grants the background permissions again.
+/// app's invisible screen on the phone and grants the background permissions again. A state
+/// that could not be read does not show that it was turned on again.
 pub fn should_auto_start(
     now: Instant,
     not_connected_since: Option<Instant>,
@@ -226,7 +227,7 @@ pub fn should_auto_start(
     ready
         && installed
         && *state != BridgeState::Running
-        && !(*state == BridgeState::Off && asked_while_off)
+        && !(asked_while_off && matches!(state, BridgeState::Off | BridgeState::Unknown))
         && not_connected_since.is_some_and(|t| now.saturating_duration_since(t) >= AUTO_START_AFTER)
         && last_auto.is_none_or(|t| now.saturating_duration_since(t) >= AUTO_START_EVERY)
 }
@@ -330,7 +331,7 @@ pub struct AdviceView {
 
 /// Every key [`advise`] can return.
 #[cfg(test)]
-pub const ADVICE_KEYS: [&str; 10] = [
+pub const ADVICE_KEYS: [&str; 11] = [
     "phone_not_seen",
     "phone_answers_fails",
     "bridge_not_running",
@@ -341,6 +342,7 @@ pub const ADVICE_KEYS: [&str; 10] = [
     "app_too_old",
     "app_too_new",
     "other_phone",
+    "other_phone_pair",
 ];
 
 /// The target phone as adb sees it, when adb has a ready transport of it.
@@ -421,7 +423,7 @@ pub fn advise(f: &Facts) -> Option<AdviceView> {
         // With the target gone from the network, the phone that answers may be the target
         // with a new id (the app was reinstalled): it can be paired.
         if let Some(addr) = f.stranger.filter(|_| !f.mdns_seen) {
-            let mut said = advice("other_phone", "pair")?;
+            let mut said = advice("other_phone_pair", "pair")?;
             said.args["addr"] = json!(addr.to_string());
             return Some(said);
         }
@@ -647,7 +649,7 @@ mod tests {
         // Killed, force-stopped or after a reboot with the choice "on": not off.
         assert!(told(&stopped));
         assert!(told(&BridgeState::Stopped("port 47800 busy".into())));
-        assert!(told(&BridgeState::Unknown));
+        assert!(!told(&BridgeState::Unknown));
         assert!(go(at(5), Some(start), true, true, &BridgeState::Unknown, None));
         assert!(!go(at(64), Some(start), true, true, &stopped, Some(at(5))));
         assert!(go(at(65), Some(start), true, true, &stopped, Some(at(5))));
@@ -887,7 +889,7 @@ mod tests {
         let f = Facts { stranger, ..f };
         assert_eq!(said(&f), ("other_phone", "connect"));
         let f = Facts { mdns_seen: false, ..f };
-        assert_eq!(said(&f), ("other_phone", "pair"));
+        assert_eq!(said(&f), ("other_phone_pair", "pair"));
         assert_eq!(advise(&f).unwrap().args["addr"], "192.168.1.108:47800");
         let f = Facts {
             mdns_seen: true,

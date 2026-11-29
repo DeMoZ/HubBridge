@@ -136,15 +136,17 @@ pub(super) async fn connect_paths(
 /// What a target saved as an adb transport becomes at start-up. 0.1.0 saved the transport,
 /// and a reboot removes or renames it. A transport that is ready is kept: it works, and its
 /// first session turns it into the phone. Otherwise it becomes the phone linked to it, or
-/// the only paired one.
-fn saved_target(saved: Target, ready: bool, linked: Option<String>, paired: &[String]) -> Target {
+/// the only paired one. With several paired phones and no link there is no telling which it
+/// was: `None`, no automatic connect, and the idle panel offers each of them.
+fn saved_target(saved: Target, ready: bool, linked: Option<String>, paired: &[String]) -> Option<Target> {
     if !matches!(saved, Target::Adb(_)) || ready {
-        return saved;
+        return Some(saved);
     }
     match (linked, paired) {
-        (Some(id), _) => Target::Agent(id),
-        (None, [only]) => Target::Agent(only.clone()),
-        _ => saved,
+        (Some(id), _) => Some(Target::Agent(id)),
+        (None, []) => Some(saved),
+        (None, [only]) => Some(Target::Agent(only.clone())),
+        (None, _) => None,
     }
 }
 
@@ -180,7 +182,8 @@ pub(super) struct BridgeCheck {
 impl BridgeCheck {
     /// Whether to send an automatic start now; remembers that one is sent.
     fn take_auto_start(&mut self, now: Instant, down_since: Option<Instant>, state: &BridgeState) -> bool {
-        if *state != BridgeState::Off {
+        // "Unknown" shows no other state: what was seen last still holds.
+        if matches!(state, BridgeState::Running | BridgeState::Stopped(_)) {
             self.asked_while_off = false;
         }
         let due = phone::should_auto_start(now, down_since, true, true, state, self.last_auto, self.asked_while_off);
@@ -385,8 +388,10 @@ impl App {
 
     // --- which phone ---------------------------------------------------------------------
 
-    pub(super) async fn migrate_saved(&self, saved: Target) -> Target {
-        let Target::Adb(serial) = &saved else { return saved };
+    pub(super) async fn migrate_saved(&self, saved: Target) -> Option<Target> {
+        let Target::Adb(serial) = &saved else {
+            return Some(saved);
+        };
         let serial = serial.clone();
         let paired: Vec<String> = self.store.lock().await.data.agents.keys().cloned().collect();
         let ready = lock(&self.model)
@@ -406,7 +411,7 @@ impl App {
             .map(|(id, _)| id.clone());
         let target = saved_target(saved, ready, linked, &paired);
         // A cable keeps its serial, so adb stays a way to this phone.
-        if let Target::Agent(id) = &target
+        if let Some(Target::Agent(id)) = &target
             && !adb::is_network_serial(&serial)
         {
             let mut s = lock(&self.settings);
@@ -487,19 +492,30 @@ impl App {
         }
     }
 
-    /// Link the paired phones to adb network transports at the Wi-Fi addresses mDNS gives
-    /// for them now: a saved address may be another phone's by now. A link learned from a
-    /// session is never replaced by this guess.
+    /// Link the paired phones to adb network transports at their current Wi-Fi addresses:
+    /// those mDNS gives now, and that of a live Wi-Fi session (for networks that block
+    /// mDNS). Never a saved one, which may be another phone's by now. A link that exists is
+    /// never replaced by this guess.
     pub(super) fn link_by_address(&self, phones: &[PhoneView]) {
-        let agents: Vec<(String, Vec<std::net::SocketAddr>)> = lock(&self.model)
-            .agents
-            .iter()
-            .filter(|a| a.paired && a.online)
-            .map(|a| {
-                let addrs = a.addrs.iter().filter_map(|a| a.parse().ok()).collect();
-                (a.agent_id.clone(), addrs)
-            })
-            .collect();
+        let agents: Vec<(String, Vec<SocketAddr>)> = {
+            let m = lock(&self.model);
+            let live = m
+                .conn
+                .agent_id
+                .clone()
+                .zip(m.conn.addr.as_deref().and_then(|a| a.parse().ok()))
+                .filter(|_| m.conn.state == "connected" && m.conn.via.as_deref() == Some("wifi"))
+                .map(|(id, addr)| (id, vec![addr]));
+            m.agents
+                .iter()
+                .filter(|a| a.paired && a.online)
+                .map(|a| {
+                    let addrs = a.addrs.iter().filter_map(|a| a.parse().ok()).collect();
+                    (a.agent_id.clone(), addrs)
+                })
+                .chain(live)
+                .collect()
+        };
         let mut s = lock(&self.settings);
         let mut learned = false;
         for (id, addrs) in agents {
@@ -1004,7 +1020,7 @@ mod tests {
     async fn try_now_says_it_is_trying_during_an_attempt() {
         let mut store = scratch_store();
         knows_nothing_of("mine", &mut store);
-        let (app, _) = window(store);
+        let (app, states) = window(store);
         announce(&app, "mine", common::closes_after_hello("mine").await);
         app.connect(Target::Agent("mine".into()));
         until("failed attempt", || state_of(&app) == "reconnecting").await;
@@ -1017,7 +1033,48 @@ mod tests {
             target: Target::Agent("mine".into()),
         });
         assert_eq!(state_of(&app), "connecting");
+        // The attempt under way fails, and the one asked for starts: no "reconnecting"
+        // in between.
+        drop(_held);
+        let _next = tokio::time::timeout(Duration::from_secs(10), silent.accept())
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(*lock(&states), ["connecting", "reconnecting", "connecting"]);
         app.disconnect();
+    }
+
+    /// Pairing offered for another phone, and a wrong PIN: the window stays with its target.
+    #[tokio::test]
+    async fn a_failed_pairing_leaves_the_connection_loop_alone() {
+        let (mine, mine_at) = phone_app("mine").await;
+        let (other, other_at) = phone_app("other").await;
+        let mut store = scratch_store();
+        let id = pair_with(&mut store, &mine, mine_at).await;
+        let (app, states) = window(store);
+        announce(&app, &id, mine_at);
+        app.connect(Target::Agent(id.clone()));
+        until("connection", || state_of(&app) == "connected").await;
+        let session = lock(&app.client).clone().unwrap();
+
+        let pin = other.start_pairing();
+        let wrong = if pin == "000000" { "000001" } else { "000000" };
+        app.pair_phone(Target::Addr(other_at.to_string()), wrong.into()).await;
+        app.pair_phone(Target::Addr(closed_port().await.to_string()), pin).await;
+        assert_eq!(*lock(&states), ["connecting", "connected"]);
+        assert_eq!(lock(&app.model).conn.target, Some(Target::Agent(id.clone())));
+        assert!(app.is_current_target(&Target::Agent(id)));
+        assert!(Arc::ptr_eq(&session, lock(&app.client).as_ref().unwrap()));
+        assert!(!lock(&app.model).busy.contains("pair"));
+        app.disconnect();
+
+        // With no loop at work, the window offers pairing again.
+        let target = Target::Addr(closed_port().await.to_string());
+        app.pair_phone(target.clone(), "000000".into()).await;
+        assert_eq!(state_of(&app), "needs_pair");
+        assert_eq!(lock(&app.model).conn.target, Some(target));
+        mine.shutdown();
+        other.shutdown();
     }
 
     fn via(direct: &[SocketAddr], forward: Option<SocketAddr>) -> Paths {
@@ -1147,22 +1204,63 @@ mod tests {
         assert_eq!(lock(&app.settings).agent_phones["agent"], "R28M303RHET");
     }
 
+    /// mDNS is blocked: the address of the live Wi-Fi session is a current one too.
+    #[tokio::test]
+    async fn a_live_wifi_session_links_the_adb_phone_at_its_address() {
+        let (app, _) = window(scratch_store());
+        let mut phone = PhoneView::new("R28M303RHET".into());
+        phone.transports.push(TransportView {
+            serial: "192.168.1.108:5555".into(),
+            state: "device".into(),
+            network: true,
+            hint: None,
+        });
+        let session = |state: &str, via: &str| {
+            let mut m = lock(&app.model);
+            m.conn.state = state.into();
+            m.conn.via = Some(via.into());
+            m.conn.agent_id = Some("agent".into());
+            m.conn.addr = Some("192.168.1.108:47800".into());
+        };
+        // The address of a session that is over, or of a forward, proves nothing now.
+        for (state, via) in [("reconnecting", "wifi"), ("connected", "adb")] {
+            session(state, via);
+            app.link_by_address(std::slice::from_ref(&phone));
+            assert!(lock(&app.settings).agent_phones.is_empty(), "{state} {via}");
+        }
+        session("connected", "wifi");
+        app.link_by_address(&[phone]);
+        assert_eq!(lock(&app.settings).agent_phones["agent"], "R28M303RHET");
+    }
+
     #[test]
     fn a_saved_adb_transport_that_is_gone_becomes_the_phone() {
         let adb = || Target::Adb("192.168.1.108:42675".into());
         let one = ["a".to_string()];
         let two = ["a".to_string(), "b".to_string()];
-        assert_eq!(saved_target(adb(), false, None, &one), Target::Agent("a".into()));
-        assert_eq!(
-            saved_target(adb(), false, Some("b".into()), &two),
-            Target::Agent("b".into())
-        );
-        // No telling which phone it was, or it still works.
-        assert_eq!(saved_target(adb(), false, None, &two), adb());
-        assert_eq!(saved_target(adb(), false, None, &[]), adb());
-        assert_eq!(saved_target(adb(), true, Some("a".into()), &one), adb());
+        let phone = |id: &str| Some(Target::Agent(id.into()));
+        assert_eq!(saved_target(adb(), false, None, &one), phone("a"));
+        assert_eq!(saved_target(adb(), false, Some("b".into()), &two), phone("b"));
+        // No telling which phone it was: none is picked.
+        assert_eq!(saved_target(adb(), false, None, &two), None);
+        // Nothing to turn it into, or it still works.
+        assert_eq!(saved_target(adb(), false, None, &[]), Some(adb()));
+        assert_eq!(saved_target(adb(), true, None, &two), Some(adb()));
+        assert_eq!(saved_target(adb(), true, Some("a".into()), &one), Some(adb()));
         let typed = Target::Addr("phone.local".into());
-        assert_eq!(saved_target(typed.clone(), false, None, &one), typed);
+        assert_eq!(saved_target(typed.clone(), false, None, &two), Some(typed));
+    }
+
+    #[tokio::test]
+    async fn a_dead_adb_target_among_several_phones_stays_idle() {
+        let mut store = scratch_store();
+        knows_nothing_of("a", &mut store);
+        knows_nothing_of("b", &mut store);
+        let (app, _) = window(store);
+        lock(&app.settings).last_target = Some(Target::Adb("192.168.1.108:42675".into()));
+        app.auto_connect().await;
+        assert_eq!(state_of(&app), "idle");
+        assert!(lock(&app.conn_task).is_none());
     }
 
     #[tokio::test]
@@ -1172,7 +1270,7 @@ mod tests {
         let (app, _) = window(store);
         // A cable's serial also stays the way to the phone over adb.
         let cable = Target::Adb("R28M303RHET".into());
-        assert_eq!(app.migrate_saved(cable).await, Target::Agent("a".into()));
+        assert_eq!(app.migrate_saved(cable).await, Some(Target::Agent("a".into())));
         assert_eq!(lock(&app.settings).agent_phones["a"], "R28M303RHET");
 
         // With several paired phones, what adb knows about the transport decides.
@@ -1186,7 +1284,7 @@ mod tests {
             },
         );
         let wifi = Target::Adb("192.168.1.9:5555".into());
-        assert_eq!(app.migrate_saved(wifi).await, Target::Agent("b".into()));
+        assert_eq!(app.migrate_saved(wifi).await, Some(Target::Agent("b".into())));
     }
 
     #[tokio::test]
@@ -1208,6 +1306,9 @@ mod tests {
         let mut ask = |secs, state: &BridgeState| check.take_auto_start(at(secs), Some(start), state);
         assert!(ask(5, &BridgeState::Off));
         assert!(!ask(70, &BridgeState::Off));
+        assert!(!ask(700, &BridgeState::Off));
+        // A failed read in between changes nothing.
+        assert!(!ask(700, &BridgeState::Unknown));
         assert!(!ask(700, &BridgeState::Off));
         // Turned on again there, then killed.
         let killed = BridgeState::Stopped(String::new());

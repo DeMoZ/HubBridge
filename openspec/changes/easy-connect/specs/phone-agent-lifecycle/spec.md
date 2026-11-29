@@ -87,6 +87,10 @@ The phone screen SHALL show one status sentence and one main button for the brid
 - **WHEN** the bridge is on, one computer "MacBook Pro" is paired and none is connected
 - **THEN** the screen says the bridge is on and waiting for MacBook Pro, which connects by itself, and the main button is Turn off
 
+#### Scenario: Opened while on and not running
+- **WHEN** the saved choice is "on", the bridge is not running (force stop, or Android ended it and did not restart it) and the user opens the app
+- **THEN** the bridge starts in the saved mode without another tap, and the main button is Turn off
+
 #### Scenario: Nothing paired yet
 - **WHEN** the bridge is on and no computer is paired
 - **THEN** the screen says to pair a computer and shows "Pair a new computer" as the next step

@@ -445,10 +445,24 @@ pub fn parse_service_running(out: &str) -> Option<bool> {
     })
 }
 
-/// Ask the phone whether its bridge runs: the status provider, else (an older app) the
-/// system's list of running services.
+/// What the system's list of running services says when there is no status row.
+/// `query_answered`: the status query itself ran, so the app has no provider (it is old).
+/// When it failed, the provider may well have said "off", so a service that is not running
+/// is not called stopped.
+fn state_without_row(query_answered: bool, service_running: Option<bool>) -> BridgeState {
+    match service_running {
+        Some(true) => BridgeState::Running,
+        Some(false) if query_answered => BridgeState::Stopped(String::new()),
+        _ => BridgeState::Unknown,
+    }
+}
+
+/// Ask the phone whether its bridge runs: the status provider, else the system's list of
+/// running services.
 pub async fn bridge_state(serial: &str) -> BridgeState {
-    if let Some(row) = status_row(serial).await {
+    let query = query_status(serial).await;
+    let query_answered = query.is_ok();
+    if let Some(row) = query.ok().as_deref().and_then(parse_status_row) {
         return row.state();
     }
     let dumpsys = adb_with_timeout(
@@ -457,23 +471,21 @@ pub async fn bridge_state(serial: &str) -> BridgeState {
         STATE_TIMEOUT,
     )
     .await;
-    match dumpsys.ok().as_deref().and_then(parse_service_running) {
-        Some(true) => BridgeState::Running,
-        Some(false) => BridgeState::Stopped(String::new()),
-        None => BridgeState::Unknown,
-    }
+    state_without_row(query_answered, dumpsys.ok().as_deref().and_then(parse_service_running))
 }
 
-/// The status provider's row, if the phone app has one and adb reaches it.
-pub async fn status_row(serial: &str) -> Option<StatusRow> {
-    let out = adb_with_timeout(
+async fn query_status(serial: &str) -> Result<String> {
+    adb_with_timeout(
         Some(serial),
         &["shell", "content", "query", "--uri", STATUS_URI],
         STATE_TIMEOUT,
     )
     .await
-    .ok()?;
-    parse_status_row(&out)
+}
+
+/// The status provider's row, if the phone app has one and adb reaches it.
+pub async fn status_row(serial: &str) -> Option<StatusRow> {
+    parse_status_row(&query_status(serial).await.ok()?)
 }
 
 /// Keep the bridge service out of Doze and app standby (works over adb without root; OEM
@@ -583,6 +595,18 @@ mod tests {
 
     fn row(line: &str) -> StatusRow {
         parse_status_row(line).unwrap()
+    }
+
+    #[test]
+    fn a_failed_status_query_does_not_read_as_stopped() {
+        let stopped = BridgeState::Stopped(String::new());
+        // An old app: the query runs and finds no provider.
+        assert_eq!(state_without_row(true, Some(false)), stopped);
+        assert_eq!(state_without_row(false, Some(false)), BridgeState::Unknown);
+        for answered in [true, false] {
+            assert_eq!(state_without_row(answered, Some(true)), BridgeState::Running);
+            assert_eq!(state_without_row(answered, None), BridgeState::Unknown);
+        }
     }
 
     #[test]

@@ -154,7 +154,7 @@ for each trigger are a pure Kotlin object `StartRules`, with no Android types, t
 
 | Trigger | Start? | Saved after |
 |---|---|---|
-| boot, package replaced, sticky restart (null intent) | only if `on` | unchanged |
+| boot, package replaced, sticky restart (null intent), app screen opened while not running | only if `on` | unchanged |
 | phone button Turn on (mode m) | yes, mode m | on, m |
 | phone button Turn off / notification Stop | stop | off |
 | adb automatic start | only if `on` | unchanged |
@@ -214,6 +214,8 @@ as UniversalKM's `MotionService` does.
   `dumpsys activity services com.demoz.hubbridge/.BridgeService` (running yes/no, choice unknown). A missing
   `ControlActivity` ("does not exist" in `am`'s output) falls back to opening `MainActivity`, as today. This is
   feature detection, so no version gate is needed.
+- A status query that fails (not: finds no provider) may hide an "off". `dumpsys` then only counts when it says
+  running; otherwise the state is `Unknown`.
 - *Alternative:* `am start-foreground-service` on the service. It fails, because the service is not exported. An
   unguarded exported entry would let any app switch the bridge on. A broadcast receiver may not start a
   foreground service from the background on Android 12+.
@@ -247,8 +249,12 @@ as UniversalKM's `MotionService` does.
 - **Another id through the linked forward.** An id this computer holds no key for, answering "not paired" or
   unknown there, is the target with a reinstalled app: `needs_pair`. A phone this computer is paired with shows
   that the link is wrong: it is dropped. Pairing through the forward moves the link to the new id.
-- `link_by_address` guesses only from the addresses mDNS gives now, never from a saved one.
+- `link_by_address` guesses only from current addresses, never from a saved one: those mDNS gives now, and
+  that of a live Wi-Fi session (for networks that block mDNS).
 - A saved `Target::Adb` whose transport is not ready at start-up becomes the linked phone, or the only paired one.
+  With several paired phones and no link the window does not connect by itself: the idle panel lists them.
+- Pairing leaves the connection loop running until it succeeds. When it fails, a running loop keeps its target
+  and state; without one, the window shows `needs_pair` for the address that was paired.
 - *Alternative:* keep `Target::Adb` as the saved target, and re-find the serial by `ro.serialno`. That still
   needs adb to be up and ignores Wi-Fi when adb is down. The phone is what the user picked.
 
@@ -289,6 +295,9 @@ No advice is shown before the problem has lasted 3 s (the `problemDelay` from Un
 `ConnectErrorKind` comes from a small typed error in `client.rs`. `tcp()` keeps each address with its
 `io::Error` (`HostUnreachable` / raw 65 on macOS give `NoRoute`; 51, which an offline Mac gets, does not). The handshake keeps the `LinkError`.
 
+An unpaired phone at the target's old address gives `other_phone`; with `pair` offered it is
+`other_phone_pair`, whose sentence says that this is for a reinstalled app.
+
 `advise` builds no texts: the page has them, in en and ru. The top bar keeps its states (desktop-window-design).
 
 ### D7. Starting the bridge over adb, automatically and on request
@@ -306,7 +315,7 @@ All of them run with timeouts (5–10 s).
 `poll_adb` drives the automatic start. When the target phone is linked, adb lists it as ready, the app is
 installed, the target has been not connected for at least 5 s, and `bridge_state` is not `Running`, the window
 sends an automatic start. A bridge seen `Off` gets one, which the phone ignores, and no more until it is seen in
-another state or the connection state starts over. It does this at most once per 60 s per phone, records `auto_started_ms` for the card
+another state (`Unknown` is none) or the connection state starts over. It does this at most once per 60 s per phone, records `auto_started_ms` for the card
 note, and wakes the connection loop (D10).
 
 `bridge_state` is read only in that situation (not connected and adb ready), at most every 6 s, so a connected

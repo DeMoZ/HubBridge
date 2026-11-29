@@ -15,6 +15,9 @@ enum class Trigger {
     STICKY_RESTART,
     USER_ON,
 
+    /** The app's screen came to the front. */
+    APP_OPENED,
+
     /** The phone's button or Stop in the notification. */
     USER_OFF,
 
@@ -37,7 +40,7 @@ object StartRules {
     /** [mode] is the mode the trigger names (true = Wi-Fi/LAN + ADB), if it names one. */
     fun decide(trigger: Trigger, saved: Saved, mode: Boolean? = null): Decision = when (trigger) {
         // Only an explicit user action changes the choice, and these are none.
-        Trigger.BOOT, Trigger.PACKAGE_REPLACED, Trigger.STICKY_RESTART, Trigger.ADB_AUTO ->
+        Trigger.BOOT, Trigger.PACKAGE_REPLACED, Trigger.STICKY_RESTART, Trigger.APP_OPENED, Trigger.ADB_AUTO ->
             Decision(start = saved.on, stop = false, saved = saved)
         Trigger.USER_ON, Trigger.ADB_START ->
             Decision(start = true, stop = false, saved = Saved(on = true, lan = mode ?: saved.lan))
@@ -48,9 +51,9 @@ object StartRules {
     }
 
     /**
-     * Whether a boot or an update has anything left to do. A computer may have started the
-     * bridge before the broadcast arrived: then no start is needed, and "HubBridge is off"
-     * must not be shown.
+     * Whether a boot, an update or the opened screen has anything left to do. A computer may
+     * have started the bridge before the broadcast arrived: then no start is needed, and
+     * "HubBridge is off" must not be shown.
      */
     fun receiverActs(decision: Decision, running: Boolean): Boolean = decision.start && !running
 

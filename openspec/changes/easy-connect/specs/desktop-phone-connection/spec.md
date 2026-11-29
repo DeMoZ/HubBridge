@@ -45,7 +45,7 @@ The window SHALL keep reconnecting to the target until the user presses Disconne
 - **THEN** the window connects within 15 seconds after the bridge starts, without a click
 
 ### Requirement: Pairing is asked for only when it is really lost
-The window SHALL stop retrying and show "needs pairing" when the phone explicitly says this computer is not paired, or when it answers with an agent id this computer has no key for. When a connection is closed by the phone after its hello, the window SHALL show "needs pairing" only after this happened on three attempts in a row; until then it SHALL keep retrying as for any lost connection.
+The window SHALL stop retrying and show "needs pairing" when the target phone explicitly says this computer is not paired, or when it answers with an agent id this computer has no key for. Which answers count as the target's is set by the next requirement. When a connection is closed by the phone after its hello, the window SHALL show "needs pairing" only after this happened on three attempts in a row; until then it SHALL keep retrying as for any lost connection.
 
 #### Scenario: Phone forgot this computer
 - **WHEN** the phone answers "not paired"
@@ -57,6 +57,17 @@ The window SHALL stop retrying and show "needs pairing" when the phone explicitl
 
 #### Scenario: Key really refused
 - **WHEN** three attempts in a row end with the phone closing after its hello
+- **THEN** the window shows "needs pairing"
+
+### Requirement: Only an answer that can be the target's loses the pairing
+A "not paired" or unknown-id answer SHALL count as the target's when it carries the target's agent id, or an id with no key here that came through the linked adb phone's forward, or when the target is a typed address or adb transport. On the network, another id is another phone: the window SHALL keep retrying and say so; while mDNS does not see the target and there is no key for that id, it SHALL offer to pair and say this is for a reinstalled app.
+
+#### Scenario: Another phone at the old address
+- **WHEN** a phone this computer is not paired with answers on the network at the target's old address while mDNS does not see the target
+- **THEN** the window keeps retrying, says that another phone answers there and that if HubBridge was reinstalled on the target it has to be paired again, and offers "Pair"
+
+#### Scenario: Reinstalled app behind the linked phone's forward
+- **WHEN** the linked phone's own forward answers with an agent id this computer holds no key for
 - **THEN** the window shows "needs pairing"
 
 ### Requirement: The window says why it cannot connect, with one action

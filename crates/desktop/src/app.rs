@@ -886,7 +886,7 @@ impl App {
         }
         let last = lock(&self.settings).last_target.clone();
         let target = match last {
-            Some(t) => Some(self.migrate_saved(t).await),
+            Some(t) => self.migrate_saved(t).await,
             None => {
                 let store = self.store.lock().await;
                 (store.data.agents.len() == 1).then(|| Target::Agent(store.data.agents.keys().next().cloned().unwrap()))
@@ -1051,7 +1051,7 @@ impl App {
             }
             Request::Pair { target, pin } => {
                 let me = Arc::clone(self);
-                self.rt.spawn(async move { me.pair(target, pin).await });
+                self.rt.spawn(async move { me.pair_phone(target, pin).await });
             }
             Request::Forget { agent_id } => {
                 let me = Arc::clone(self);
@@ -1595,11 +1595,12 @@ impl App {
         self.poll_adb(false).await;
     }
 
-    async fn pair(self: &Arc<Self>, target: Target, pin: String) {
+    async fn pair_phone(self: &Arc<Self>, target: Target, pin: String) {
         if !self.claim_busy("pair") {
             return;
         }
-        self.stop_connection();
+        // The connection loop is left alone until pairing succeeds: a wrong PIN, or pairing
+        // offered for a phone that is not the target, must not stop it.
         let res = async {
             let pin = pin.trim().to_string();
             if pin.len() != 6 || !pin.chars().all(|c| c.is_ascii_digit()) {
@@ -1633,6 +1634,10 @@ impl App {
             }
             Err(e) => {
                 self.toast("err", short(&e));
+                // With a loop at work, its target and state stay.
+                if lock(&self.conn_task).as_ref().is_some_and(|t| !t.is_finished()) {
+                    return;
+                }
                 self.update(|m| {
                     m.conn.state = "needs_pair".into();
                     m.conn.target = Some(target.clone());
@@ -1815,7 +1820,11 @@ impl App {
                         return;
                     }
                     self.update(|m| {
-                        m.conn.state = "reconnecting".into();
+                        // "Try now" came during this attempt: the next one starts at once,
+                        // and the page keeps saying that it is trying.
+                        if !self.retry_reset.load(Ordering::SeqCst) {
+                            m.conn.state = "reconnecting".into();
+                        }
                         m.conn.error = Some(why);
                     });
                     phone::wait_retry(&self.wake, backoff).await;

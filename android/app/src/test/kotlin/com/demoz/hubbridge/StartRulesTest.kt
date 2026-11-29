@@ -31,6 +31,18 @@ class StartRulesTest {
     fun aStickyRestartStartsOnlyWhenOn() = startsOnlyWhenOn(Trigger.STICKY_RESTART)
 
     @Test
+    fun theOpenedScreenStartsOnlyWhenOn() = startsOnlyWhenOn(Trigger.APP_OPENED)
+
+    /** After a force stop nothing restarts the bridge: opening the app does, and only then. */
+    @Test
+    fun theOpenedScreenStartsABridgeThatIsOnAndNotRunning() {
+        val opened = StartRules.decide(Trigger.APP_OPENED, onLan)
+        assertTrue(StartRules.receiverActs(opened, running = false))
+        assertFalse(StartRules.receiverActs(opened, running = true))
+        assertFalse(StartRules.receiverActs(StartRules.decide(Trigger.APP_OPENED, offAdb), running = false))
+    }
+
+    @Test
     fun userOnSavesOnAndTheMode() {
         assertEquals(starts(onAdb), StartRules.decide(Trigger.USER_ON, Saved(), mode = false))
         assertEquals(starts(onLan), StartRules.decide(Trigger.USER_ON, offAdb, mode = true))
