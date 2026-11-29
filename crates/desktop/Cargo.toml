@@ -26,3 +26,8 @@ tracing = { workspace = true }
 tracing-subscriber = { workspace = true }
 tao = "0.37"
 wry = "0.57"
+
+[dev-dependencies]
+hubbridge-agent = { workspace = true }
+# A paused clock for the tests of the wait between connection attempts.
+tokio = { workspace = true, features = ["test-util"] }

@@ -141,6 +141,26 @@ Java `UsbDeviceConnection` API does not offer at all, without a JNI hop per pack
   the page is `inert` while one is open, and focus returns to the opener. Content re-rendered with
   `put()` inside a panel or a sheet never drops the focus to the body: it stays on the same control
   or moves to the heading (a test checks every `put()` host).
+- **Reaching the phone** (`app/phone.rs`: the rules, with no I/O; `app/reconnect.rs`: their use).
+  After the first success the target is the phone (`Target::Agent`), however it was reached, and
+  that is what the settings keep. `agent_phones` in the settings links a paired phone to its adb
+  identity (`ro.serialno`): learned from a session through an adb transport, or from an adb
+  `ip:port` transport at the phone's Wi-Fi address. Each attempt tries the mDNS addresses (IPv4
+  first), then the last non-loopback address, then a fresh `adb forward` through the linked phone's
+  ready transport (last, because a forward accepts a connection even with nothing behind it).
+  Another phone answering at an address is a failed attempt, never a lost pairing. "Needs pairing"
+  comes from an explicit "not paired" or an unknown id from the target, or from the 3-close rule:
+  three attempts in a row closed after the hello. The wait between attempts (1 to 10 s) ends early
+  when mDNS reports the target or adb gets a ready transport of it; Connect for the current target
+  resets the backoff and the count instead of restarting the loop. While the window has been without
+  its phone for 5 s and adb has it with the app installed, it reads the bridge's state (at most every
+  6 s) and sends an automatic start at most once a minute; the phone ignores it when turned off
+  there. A connected window sends none of these commands. `advise` is a pure function from these
+  facts to one cause and at most one button (`ConnView.advice`, shown after 3 s; the raw error is
+  `ConnView.detail`); the page translates the keys `phone_not_seen`, `phone_answers_fails`,
+  `bridge_not_running`, `bridge_off`, `not_installed`, `local_network`, `pairing_lost`,
+  `app_too_old`, `app_too_new` and `other_phone`. `open_local_network_settings` opens only the fixed
+  Local Network address.
 - One-shot events go through the same model push as everything else. `update.offer` is a counter:
   the page opens the update sheet when it sees the value grow. `update.failed_launch` (the process
   got `--update-failed`) makes the page show its toast once.
@@ -264,8 +284,8 @@ HubBridge/
 │   ├── host/                  desktop library + `hubbridge` CLI, e2e tests
 │   │   └── src/mirror/        screen mirroring: fit, Annex B, pacing, stats, session, frame sources
 │   └── desktop/               desktop window `HubBridge` (tao + wry): phones, pairing, adb, devices
-│       ├── src/               app.rs (controller), app/mirroring.rs, net.rs, update.rs, donations.rs,
-│       │                      ui/index.html
+│       ├── src/               app.rs (controller), app/{phone,reconnect,mirroring}.rs, net.rs,
+│       │                      update.rs, donations.rs, ui/index.html
 │       └── assets/            app icon: icon.png (1024), AppIcon.icns (made by scripts/make-icon.sh);
 │                              donations.json: built-in copy of the Support list
 ├── android/                   Gradle project (AGP 9, Kotlin, no AndroidX)

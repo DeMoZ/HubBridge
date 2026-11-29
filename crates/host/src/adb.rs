@@ -16,7 +16,7 @@ use anyhow::{Context, Result, bail};
 use serde::Serialize;
 use tokio::process::Command;
 
-use crate::install::APP_PACKAGE;
+use crate::install::{APP_ACTIVITY, APP_PACKAGE};
 
 /// Port adbd listens on after `adb tcpip`.
 pub const TCPIP_PORT: u16 = 5555;
@@ -494,6 +494,29 @@ pub async fn allow_background(serial: &str) {
             tracing::debug!("allow background on {serial}: {e:#}");
         }
     }
+}
+
+/// Whether the bridge is up within a few seconds of being asked to start.
+pub async fn wait_until_running(serial: &str) -> bool {
+    for _ in 0..10 {
+        if bridge_state(serial).await == BridgeState::Running {
+            return true;
+        }
+        tokio::time::sleep(Duration::from_millis(500)).await;
+    }
+    false
+}
+
+/// Open the phone app's screen: all that can be done with an app too old for
+/// [`start_bridge`].
+pub async fn open_app(serial: &str) -> Result<()> {
+    adb_with_timeout(
+        Some(serial),
+        &["shell", "am", "start", "-n", APP_ACTIVITY],
+        CONTROL_TIMEOUT,
+    )
+    .await
+    .map(|_| ())
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

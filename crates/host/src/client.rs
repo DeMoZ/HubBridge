@@ -947,6 +947,7 @@ mod tests {
                 LinkError::Rejected {
                     code,
                     message: String::new(),
+                    agent_id: String::new(),
                 }
                 .into(),
             )

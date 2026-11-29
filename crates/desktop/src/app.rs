@@ -14,17 +14,21 @@ use hubbridge_host::discovery::{Browser, DiscoveredAgent};
 use hubbridge_host::install::{self, InstallOptions};
 use hubbridge_host::serial::bridge::{BridgeHandle, BridgeOptions, SerialBridge};
 use hubbridge_host::serial::{self, Flow, Line, SerialConfig};
-use hubbridge_host::{Client, ClientEvent, Store, adb};
-use hubbridge_link::LinkError;
-use hubbridge_proto::{AgentInfo, DEFAULT_PORT, HelloError, Message, UsbDeviceInfo};
+use hubbridge_host::{Client, ClientEvent, NotFound, Store, adb, saved_lan_addr};
+use hubbridge_proto::{AgentInfo, DEFAULT_PORT, Message, UsbDeviceInfo};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
+use tokio::sync::Notify;
 use tokio::task::JoinHandle;
 
 use crate::{donations, net, update};
 
 mod mirroring;
 use mirroring::{DisplaysView, MirrorSlot, MirrorView};
+mod phone;
+use phone::{AdviceView, OtherPhone, PairingGate, PathStep, Verdict};
+mod reconnect;
+use reconnect::{BridgeCheck, Down};
 
 /// Sends a script to the page (the window lives on the main thread).
 pub type Push = Arc<dyn Fn(String) + Send + Sync>;
@@ -209,6 +213,28 @@ pub struct PhoneView {
     pub wifi_addr: Option<String>,
     /// The saved Wi-Fi address refuses: the phone restarted, plug the cable once.
     pub wifi_refused: bool,
+    /// running | off | stopped | unknown, as last read over adb while the window looked
+    /// for this phone.
+    pub bridge: Option<&'static str>,
+    /// When the window last started the phone app by itself (Unix milliseconds).
+    pub auto_started_ms: Option<u64>,
+}
+
+impl PhoneView {
+    fn new(key: String) -> PhoneView {
+        PhoneView {
+            key,
+            model: None,
+            transports: Vec::new(),
+            links: Vec::new(),
+            action_serial: None,
+            app_version: None,
+            wifi_addr: None,
+            wifi_refused: false,
+            bridge: None,
+            auto_started_ms: None,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Serialize, PartialEq)]
@@ -325,6 +351,12 @@ pub struct ConnView {
     pub rtt: Vec<f64>,
     pub error: Option<String>,
     pub since_ms: u64,
+    /// While not connected: the most likely cause, with at most one button.
+    pub advice: Option<AdviceView>,
+    /// While not connected: the raw error, shown under "Details".
+    pub detail: Option<String>,
+    /// The adb phone (`PhoneView.key`) that is the target, when the window knows it.
+    pub phone: Option<String>,
 }
 
 /// What to connect to.
@@ -414,6 +446,12 @@ pub enum Request {
     MirrorStop,
     /// The Screen Recording page of System Settings (a fixed address).
     OpenScreenSettings,
+    /// The Local Network page of System Settings (a fixed address).
+    OpenLocalNetworkSettings,
+    /// "Start on phone": turn the phone app's bridge on over adb.
+    PhoneStart {
+        key: String,
+    },
     Drag,
 }
 
@@ -428,6 +466,9 @@ struct Settings {
     adb_wifi: BTreeMap<String, String>,
     #[serde(default)]
     last_target: Option<Target>,
+    /// Paired agent id → `ro.serialno` of the same phone as adb sees it.
+    #[serde(default)]
+    agent_phones: BTreeMap<String, String>,
     #[serde(default = "yes")]
     auto_update: bool,
     /// Last successful update check (Unix seconds).
@@ -447,6 +488,7 @@ impl Default for Settings {
         Settings {
             adb_wifi: BTreeMap::new(),
             last_target: None,
+            agent_phones: BTreeMap::new(),
             auto_update: true,
             last_update_check: 0,
             skipped_version: String::new(),
@@ -595,6 +637,14 @@ pub struct App {
     donations: Mutex<Vec<u8>>,
     donate_lang: Mutex<String>,
     first_ready: AtomicBool,
+    /// Cuts the wait between connection attempts short.
+    wake: Notify,
+    /// The user asked to try now: the backoff and the pairing count start again.
+    retry_reset: AtomicBool,
+    /// Since when the target is not connected, and why the last attempt failed.
+    down: Mutex<Down>,
+    /// What adb said about each phone's bridge, by phone key.
+    checks: Mutex<HashMap<String, BridgeCheck>>,
 }
 
 /// A device id reserved for a starting bridge; released when dropped.
@@ -629,19 +679,6 @@ fn now_ms() -> u64 {
 
 fn now_secs() -> u64 {
     now_ms() / 1000
-}
-
-/// Errors that a retry will not fix: the user has to pair.
-fn needs_pairing(e: &anyhow::Error) -> bool {
-    matches!(
-        e.downcast_ref::<LinkError>(),
-        Some(LinkError::UnknownAgent(_))
-            | Some(LinkError::AuthFailed)
-            | Some(LinkError::Rejected {
-                code: HelloError::NotPaired,
-                ..
-            })
-    )
 }
 
 fn short(e: &anyhow::Error) -> String {
@@ -689,6 +726,10 @@ impl App {
             donations: Mutex::new(donations::cached()),
             donate_lang: Mutex::new(String::new()),
             first_ready: AtomicBool::new(true),
+            wake: Notify::new(),
+            retry_reset: AtomicBool::new(false),
+            down: Mutex::new(Down::default()),
+            checks: Mutex::new(HashMap::new()),
         });
         lock(&app.model).conn.state = "idle".into();
         app.start_background();
@@ -713,6 +754,7 @@ impl App {
             f(&mut m);
             m.refresh_serial_capable();
             m.refresh_agent_links();
+            self.apply_advice(&mut m);
         }
         self.push_model();
     }
@@ -744,6 +786,8 @@ impl App {
         let me = Arc::clone(self);
         match Browser::start(move |list| {
             *lock(&me.discovered) = list;
+            // Before the cards: they wait for the key store, which an attempt holds.
+            me.wake_if_target_seen();
             me.rt.block_on(me.refresh_agents());
         }) {
             Ok(b) => *lock(&self.browser) = Some(b),
@@ -755,6 +799,9 @@ impl App {
 
         let me = Arc::clone(self);
         self.rt.spawn(async move { me.adb_watcher().await });
+
+        let me = Arc::clone(self);
+        self.rt.spawn(async move { me.advice_ticker().await });
 
         // The once-a-day rule also holds while the app keeps running.
         let me = Arc::clone(self);
@@ -793,7 +840,10 @@ impl App {
                 views.push(AgentView {
                     agent_id: id.clone(),
                     name: p.name.clone(),
-                    addrs: p.last_addr.iter().cloned().collect(),
+                    addrs: saved_lan_addr(p.last_addr.as_deref())
+                        .iter()
+                        .map(|a| a.to_string())
+                        .collect(),
                     online: false,
                     paired: true,
                     link: AgentLink::default(),
@@ -884,15 +934,14 @@ impl App {
                 None => phones.push(PhoneView {
                     wifi_addr: settings_wifi.get(&key).cloned(),
                     wifi_refused: settings_wifi.get(&key).is_some_and(|a| refused.contains(a)),
-                    key,
                     model: d.model.clone(),
                     transports: vec![t],
-                    links: Vec::new(),
-                    action_serial: None,
                     app_version: f.app_version,
+                    ..PhoneView::new(key)
                 }),
             }
         }
+        self.show_checks(&mut phones);
         for p in &mut phones {
             p.transports.sort_by_key(|t| t.network);
             p.links = links(&p.transports);
@@ -911,10 +960,18 @@ impl App {
             error,
             phones: phones.clone(),
         };
-        let changed = lock(&self.model).adb != view;
+        self.link_by_address(&phones);
+        let (changed, appeared) = {
+            let m = lock(&self.model);
+            (m.adb != view, self.target_phone_appeared(&m, &phones))
+        };
         if changed {
             self.update(|m| m.adb = view);
         }
+        if appeared {
+            self.wake.notify_one();
+        }
+        self.consider_auto_start(&phones);
 
         // Keep saved ADB-over-Wi-Fi addresses connected (like UniversalKM, every ~6 s).
         if reconnect_wifi && found {
@@ -950,7 +1007,12 @@ impl App {
             }
             Request::Connect { target } => {
                 *lock(&self.manual_idle) = false;
-                self.connect(target);
+                if self.is_current_target(&target) {
+                    // Never abort an attempt that may be about to succeed.
+                    self.retry_now();
+                } else {
+                    self.connect(target);
+                }
             }
             Request::Disconnect => {
                 *lock(&self.manual_idle) = true;
@@ -973,10 +1035,11 @@ impl App {
                     }
                     {
                         let mut s = lock(&me.settings);
+                        s.agent_phones.remove(&agent_id);
                         if s.last_target == Some(Target::Agent(agent_id.clone())) {
                             s.last_target = None;
-                            s.save();
                         }
+                        s.save();
                     }
                     me.refresh_agents().await;
                     me.toast("ok", "Forgotten. Remove this computer in the phone app too.");
@@ -1085,6 +1148,11 @@ impl App {
                 self.rt.spawn(async move { me.stop_mirror(None).await });
             }
             Request::OpenScreenSettings => self.open_screen_settings(),
+            Request::OpenLocalNetworkSettings => self.open_local_network_settings(),
+            Request::PhoneStart { key } => {
+                let me = Arc::clone(self);
+                self.rt.spawn(async move { me.phone_start(key).await });
+            }
             Request::Drag => {}
         }
     }
@@ -1430,17 +1498,11 @@ impl App {
             launch: true,
             replace_incompatible: false,
         };
+        // Read first: the transports may drop and come back while installing.
+        let phone = self.phone_serial_of(&serial).await;
         match install::install(&opts).await {
             Ok(r) => {
-                let was = r.previous_version.map(|v| format!(" (was {v})")).unwrap_or_default();
-                self.toast(
-                    "ok",
-                    format!(
-                        "HubBridge {}{was} installed on {}. On the phone: Start, then Pair.",
-                        r.version.as_deref().unwrap_or("?"),
-                        r.device.label()
-                    ),
-                );
+                self.toast_installed(&r, phone.as_deref()).await;
                 lock(&self.facts).remove(&serial);
             }
             Err(e) => self.toast("err", short(&e)),
@@ -1552,26 +1614,32 @@ impl App {
                 hubbridge_host::resolve(Some(a), &store).await
             }
             Target::Agent(id) => {
-                let mut addrs: Vec<SocketAddr> = lock(&self.discovered)
+                let mdns: Vec<SocketAddr> = lock(&self.discovered)
                     .iter()
                     .filter(|a| &a.agent_id == id)
                     .flat_map(|a| a.addrs.clone())
                     .collect();
-                let store = self.store.lock().await;
-                if let Some(last) = store
-                    .data
-                    .agents
-                    .get(id)
-                    .and_then(|a| a.last_addr.as_deref())
-                    .and_then(|a| a.parse().ok())
-                    && !addrs.contains(&last)
-                {
-                    addrs.push(last);
+                let last = {
+                    let store = self.store.lock().await;
+                    let agent = store.data.agents.get(id);
+                    saved_lan_addr(agent.and_then(|a| a.last_addr.as_deref()))
+                };
+                let adb_serial = self.linked_serial(id);
+                let mut addrs = Vec::new();
+                for step in phone::connect_plan(&mdns, last, adb_serial.as_deref()) {
+                    match step {
+                        PathStep::Addr(a) => addrs.push(a),
+                        PathStep::Forward(serial) => match adb::forward(Some(&serial), DEFAULT_PORT).await {
+                            Ok(a) => addrs.push(a),
+                            // The other paths still get their try.
+                            Err(e) if !addrs.is_empty() => tracing::debug!("adb forward through {serial}: {e:#}"),
+                            Err(e) => return Err(e),
+                        },
+                    }
                 }
-                drop(store);
-                addrs.sort_by_key(|a| a.is_ipv6());
                 if addrs.is_empty() {
-                    bail!("the phone is not on the network (is the HubBridge app started?)");
+                    let why = "the phone is not on the network (is the HubBridge app started?)";
+                    return Err(NotFound(why.into()).into());
                 }
                 Ok(addrs)
             }
@@ -1625,6 +1693,8 @@ impl App {
             h.abort();
         }
         let client = lock(&self.client).take();
+        // What failed for the old target says nothing about the next one.
+        *lock(&self.down) = Down::default();
         if mirror.is_some() || client.is_some() {
             self.rt.spawn(async move {
                 if let Some(m) = mirror {
@@ -1639,6 +1709,7 @@ impl App {
 
     fn disconnect(&self) {
         self.stop_connection();
+        self.forget_bridge_states();
         self.update(|m| {
             m.conn = ConnView {
                 state: "idle".into(),
@@ -1651,62 +1722,99 @@ impl App {
 
     pub fn connect(self: &Arc<Self>, target: Target) {
         self.stop_connection();
+        self.retry_reset.store(false, Ordering::SeqCst);
         let me = Arc::clone(self);
         let handle = self.rt.spawn(async move { me.run_connection(target).await });
         *lock(&self.conn_task) = Some(handle);
     }
 
+    /// Keep a session with the target until it is changed, or the phone no longer lets
+    /// this computer in. After the first success the target is the phone itself, whichever
+    /// way it was reached.
     async fn run_connection(self: Arc<Self>, target: Target) {
-        let label = self.target_label(&target).await;
+        let mut target = target;
+        let mut label = self.target_label(&target).await;
         let mut backoff = Duration::from_secs(1);
+        let mut gate = PairingGate::default();
         let mut first = true;
         loop {
+            if self.retry_reset.swap(false, Ordering::SeqCst) {
+                backoff = Duration::from_secs(1);
+                gate.reset();
+                // An attempt the user asked for shows as a new one.
+                first = true;
+            }
             self.update(|m| {
                 m.conn.state = if first { "connecting" } else { "reconnecting" }.into();
                 m.conn.target = Some(target.clone());
                 m.conn.target_label = Some(label.clone());
             });
+            let target_id = match &target {
+                Target::Agent(id) => Some(id.clone()),
+                _ => None,
+            };
             let res = async {
                 let addrs = self.resolve(&target).await?;
-                let mut store = self.store.lock().await;
-                Client::connect(&addrs, &mut store).await
+                let client = {
+                    let mut store = self.store.lock().await;
+                    Client::connect(&addrs, &mut store).await?
+                };
+                if target_id.as_ref().is_some_and(|id| *id != client.agent_id) {
+                    let addr = client.addr;
+                    client.close().await;
+                    return Err(OtherPhone { addr }.into());
+                }
+                Ok::<_, anyhow::Error>(client)
             }
             .await;
             let client = match res {
                 Ok(c) => Arc::new(c),
                 Err(e) => {
-                    if needs_pairing(&e) {
+                    let kind = phone::attempt_kind(&e, target_id.as_deref());
+                    let verdict = gate.on_result(&kind);
+                    lock(&self.down).error = Some(kind);
+                    first = false;
+                    if verdict == Verdict::NeedsPair {
                         self.update(|m| {
                             m.conn.state = "needs_pair".into();
                             m.conn.error = Some(short(&e));
                         });
                         return;
                     }
-                    self.update(|m| m.conn.error = Some(short(&e)));
-                    first = false;
-                    tokio::time::sleep(backoff).await;
+                    self.update(|m| {
+                        m.conn.state = "reconnecting".into();
+                        m.conn.error = Some(short(&e));
+                    });
+                    phone::wait_retry(&self.wake, backoff).await;
                     backoff = (backoff * 2).min(Duration::from_secs(10));
                     continue;
                 }
             };
             backoff = Duration::from_secs(1);
+            gate.reset();
             first = false;
+
+            if let Target::Adb(serial) = &target {
+                self.link_adb_phone(&client.agent_id, serial).await;
+            }
+            target = Target::Agent(client.agent_id.clone());
+            label = client.agent_name.clone();
+            {
+                let mut s = lock(&self.settings);
+                s.last_target = Some(target.clone());
+                s.save();
+            }
 
             let info = client.agent_info().await.ok();
             let devices = client.list_devices().await.unwrap_or_default();
             let displays = self.fetch_displays(&client, info.as_ref()).await;
             let via = if client.addr.ip().is_loopback() { "adb" } else { "wifi" };
-            {
-                let mut s = lock(&self.settings);
-                s.last_target = Some(match &target {
-                    Target::Addr(_) => Target::Agent(client.agent_id.clone()),
-                    t => t.clone(),
-                });
-                s.save();
-            }
             *lock(&self.client) = Some(Arc::clone(&client));
+            self.forget_bridge_states();
             self.update(|m| {
                 m.conn.state = "connected".into();
+                m.conn.target = Some(target.clone());
+                m.conn.target_label = Some(label.clone());
                 m.conn.agent_id = Some(client.agent_id.clone());
                 m.conn.name = Some(client.agent_name.clone());
                 m.conn.addr = Some(client.addr.to_string());
@@ -1716,6 +1824,7 @@ impl App {
                 m.conn.since_ms = now_ms();
                 m.devices = devices;
                 m.displays = displays;
+                self.show_checks(&mut m.adb.phones);
             });
             self.refresh_agents().await;
 
@@ -1871,6 +1980,7 @@ mod tests {
         let s = Settings {
             adb_wifi: BTreeMap::from([("R28M".to_string(), "10.0.0.2:5555".to_string())]),
             last_target: Some(Target::Addr("phone.local".into())),
+            agent_phones: BTreeMap::from([("agent".to_string(), "R28M".to_string())]),
             auto_update: false,
             last_update_check: 1_700_000_000,
             skipped_version: "0.2.0".into(),

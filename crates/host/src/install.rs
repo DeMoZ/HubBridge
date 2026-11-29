@@ -11,7 +11,7 @@ use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result, bail};
 
-use crate::adb::{self, AdbDevice, BridgeState, StartOutcome};
+use crate::adb::{self, AdbDevice, StartOutcome};
 
 pub const APP_PACKAGE: &str = "com.demoz.hubbridge";
 pub const APP_ACTIVITY: &str = "com.demoz.hubbridge/.MainActivity";
@@ -233,14 +233,12 @@ async fn finish(
     if opts.launch {
         // Asked for by the user, so it turns the bridge on even if it was off.
         match adb::start_bridge(&device.serial, false, None).await {
-            Ok(StartOutcome::Sent) => bridge_started = comes_up(&device.serial).await,
+            Ok(StartOutcome::Sent) => bridge_started = adb::wait_until_running(&device.serial).await,
             outcome => {
                 if let Err(e) = outcome {
                     tracing::warn!("start the bridge after the install: {e:#}");
                 }
-                launched = adb::adb(Some(&device.serial), &["shell", "am", "start", "-n", APP_ACTIVITY])
-                    .await
-                    .is_ok();
+                launched = adb::open_app(&device.serial).await.is_ok();
             }
         }
     }
@@ -253,17 +251,6 @@ async fn finish(
         launched,
         bridge_started,
     })
-}
-
-/// Whether the bridge is up shortly after it was asked to start.
-async fn comes_up(serial: &str) -> bool {
-    for _ in 0..10 {
-        if adb::bridge_state(serial).await == BridgeState::Running {
-            return true;
-        }
-        tokio::time::sleep(std::time::Duration::from_millis(500)).await;
-    }
-    false
 }
 
 #[cfg(test)]

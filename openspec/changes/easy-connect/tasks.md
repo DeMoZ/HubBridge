@@ -177,7 +177,7 @@ Rules for every task:
 
 ## 4. Window controller: one phone target, path order, pairing rule, wake, auto start, advice (stage 1)
 
-- [ ] 4.1 Target is the phone (D5).
+- [x] 4.1 Target is the phone (D5).
   - `run_connection` always saves `last_target = Target::Agent(client.agent_id)`.
   - Add `Settings.agent_phones: BTreeMap<String, String>` (serde default), filled after a connection through
     `Target::Adb(serial)` from `facts[serial].phone_serial`, and by a pure
@@ -188,7 +188,7 @@ Rules for every task:
     - `phone_for_agent` matches `192.168.1.108:5555` to `192.168.1.108:47800`;
     - it matches no mDNS-name transport;
     - it gives `None` for two phones with the same IP.
-- [ ] 4.2 Path order (D5).
+- [x] 4.2 Path order (D5).
   - Add a pure `connect_plan(mdns: &[SocketAddr], last_addr: Option<SocketAddr>, adb: Option<&str>) ->
     Vec<PathStep>`: mDNS IPv4, mDNS IPv6, non-loopback `last_addr` not already listed, then `Forward(serial)`.
   - `resolve(Target::Agent)` runs `adb::forward` only for that last step and only when the linked phone has a
@@ -199,7 +199,7 @@ Rules for every task:
     - forward last;
     - no forward without a linked ready phone;
     - an empty plan gives the "not found" kind.
-- [ ] 4.3 Wrong phone and pairing rule (D5, D9).
+- [x] 4.3 Wrong phone and pairing rule (D5, D9).
   - After `Client::connect`, if `client.agent_id != target id` for `Target::Agent`, close the client and count
     the attempt as `OtherPhone`.
   - `UnknownAgent(id)` with `id != target` is `OtherPhone`, not `needs_pair`.
@@ -211,7 +211,7 @@ Rules for every task:
       `NotPaired` is immediate);
     - an e2e test with the 1.3 fake agent: the controller's pure loop step stays in "reconnecting" after one
       close and connects on the next attempt to the in-process agent.
-- [ ] 4.4 Wake (D10).
+- [x] 4.4 Wake (D10).
   - Add `App.wake: Notify`. The backoff sleep in `run_connection` is a `select!` with `wake.notified()`.
   - The mDNS callback notifies when the target agent id is in the list. `poll_adb` notifies when the linked
     phone's `action_serial` goes from none to some.
@@ -219,7 +219,7 @@ Rules for every task:
     the task; another target still restarts as now.
   - Verify: a tokio test of the loop's wait helper with a paused clock (`tokio::time::pause`): a notify during a
     10 s wait ends it in under 1 s of virtual time; without a notify it waits the full backoff.
-- [ ] 4.5 Automatic and requested start over adb (D7).
+- [x] 4.5 Automatic and requested start over adb (D7).
   - In `poll_adb`, for the linked phone of the current target, when the window has not been connected for at
     least 5 s, adb has a ready `action_serial` and the app is installed:
     - read `bridge_state`, at most every 6 s, and only in this situation;
@@ -234,7 +234,7 @@ Rules for every task:
     last_auto)` for every condition, including "off stays off" (the phone refuses; the function still allows
     one try a minute, which is cheap and harmless) and "connected sends nothing".
   - Add `Request` deserialize tests for `phone_start`.
-- [ ] 4.6 Advice model (D6).
+- [x] 4.6 Advice model (D6).
   - Add `ConnView.advice: Option<AdviceView { key, action, args }>` and `ConnView.detail: Option<String>`
     (raw error), filled by a pure `advise(&Facts) -> Option<AdviceView>` with D6's rule order and the 3 s
     problem delay.
@@ -250,7 +250,7 @@ Rules for every task:
     - bridge off with adb gives `bridge_off` + `phone_start`;
     - nothing seen gives `phone_not_seen` + `connect`;
     - under 3 s gives `None`.
-- [ ] 4.7 Install toast and next step (D8).
+- [x] 4.7 Install toast and next step (D8).
   - After `install`, the toast says "installed and running, it connects by itself" when the phone's key is
     linked to a paired agent, and "… press Pair a new computer on the phone, then Pair here" otherwise. Both
     texts are page keys in en and ru, passed as `{kind, key, args}` (a toast-by-key helper that the page
@@ -258,7 +258,7 @@ Rules for every task:
   - Verify: a unit test for the choice between the two keys.
   - Run `cargo test -p hubbridge-desktop` and `cargo clippy -p hubbridge-desktop --all-targets -- -D warnings`.
     Both must pass.
-- [ ] 4.8 Docs: `docs/ARCHITECTURE.md` "Desktop window".
+- [x] 4.8 Docs: `docs/ARCHITECTURE.md` "Desktop window".
   - Add a paragraph on the phone as the target, the path order, `agent_phones`, the pairing rule, the wake, the
     automatic start and the advice keys.
   - Verify: the paragraph names `agent_phones`, `advise` and the 3-close rule, and
