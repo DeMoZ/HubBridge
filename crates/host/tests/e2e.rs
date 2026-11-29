@@ -1,12 +1,16 @@
 //! End to end over real TCP on localhost: agent core ↔ host client.
 
+mod common;
+
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::Duration;
 
 use hubbridge_agent::{Agent, AgentCallbacks, AgentConfig, PAIRING_MAX_ATTEMPTS};
+use hubbridge_host::store::PairedAgent;
 use hubbridge_host::{Client, ClientEvent, Store};
+use hubbridge_link::{LinkError, Secret};
 use hubbridge_proto::{Message, fixtures};
 
 fn temp_dir(tag: &str) -> PathBuf {
@@ -55,6 +59,26 @@ async fn wait_no_sessions(agent: &Agent) {
     })
     .await
     .expect("the agent still lists the session 2 s after close()");
+}
+
+/// A plain close after the hellos looks exactly like a refused key (design.md R5).
+#[tokio::test]
+async fn resume_closed_after_hello() {
+    let id = hubbridge_link::random_id();
+    let mut store = Store::load(&temp_dir("host").join("host.json")).unwrap();
+    store.data.agents.insert(
+        id.clone(),
+        PairedAgent {
+            name: "Fake Phone".into(),
+            key: Secret::random(),
+            last_addr: None,
+            paired_at_ms: 0,
+        },
+    );
+    let addr = common::closes_after_hello(&id).await;
+
+    let err = Client::connect(&[addr], &mut store).await.err().unwrap();
+    assert!(matches!(err.downcast_ref(), Some(LinkError::AuthFailed)), "{err:#}");
 }
 
 #[tokio::test]

@@ -4,9 +4,42 @@
 
 use std::net::SocketAddr;
 
+use hubbridge_proto::{HelloResult, PROTO_VERSION, ServerHello};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::watch;
+
+/// A fake agent whose one connection answers a valid `ServerHello` and then closes, as a
+/// phone does for a wrong key, and also when its bridge restarts or Wi-Fi blinks at that
+/// moment. Returns its address.
+pub async fn closes_after_hello(agent_id: &str) -> SocketAddr {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let agent_id = agent_id.to_string();
+    tokio::spawn(async move {
+        let Ok((stream, _)) = listener.accept().await else {
+            return;
+        };
+        let (mut r, mut w) = stream.into_split();
+        hubbridge_link::server_read_hello(&mut r, &mut w, &agent_id, "Fake Phone")
+            .await
+            .unwrap();
+        let hello = hubbridge_proto::encode(&ServerHello {
+            version: PROTO_VERSION,
+            agent_id,
+            agent_name: "Fake Phone".into(),
+            result: HelloResult::Proceed { spake_msg: None },
+        })
+        .unwrap();
+        w.write_all(&(hello.len() as u16).to_be_bytes()).await.unwrap();
+        w.write_all(&hello).await.unwrap();
+        // Close the write side and read what the host still sends: a socket dropped with
+        // unread data would reset the connection instead of closing it.
+        w.shutdown().await.unwrap();
+        let _ = r.read_to_end(&mut Vec::new()).await;
+    });
+    addr
+}
 
 /// A TCP proxy between the host and the agent for one connection. `pause()` stops reading
 /// from the host's socket (so the host's socket buffers fill up) while the agent → host

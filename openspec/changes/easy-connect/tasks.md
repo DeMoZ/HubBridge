@@ -44,7 +44,7 @@ Rules for every task:
     finds the phone within 10 s (R11 with Wi-Fi already up).
   - Verify: write the table into `design.md` under "Root causes" and update the status of R1 (bridge not
     running), R9 (wireless debugging and 5555 after the boot) and R11.
-- [ ] 1.3 R5, reproduce in a test before any fix.
+- [x] 1.3 R5, reproduce in a test before any fix.
   - Add `crates/host/tests/e2e.rs::resume_closed_after_hello` with a fake TCP agent built from `hubbridge_link` /
     `hubbridge_proto`: it reads the `ClientHello`, answers a valid `ServerHello` (`Proceed`, the agent id of a
     key in a scratch store), then closes.
