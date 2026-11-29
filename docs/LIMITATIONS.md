@@ -98,7 +98,9 @@ Limits and gotchas:
   bulk devices. Slow: mass storage (works, well below USB speed). Poor: isochronous
   audio/video over USB/IP — use class-level streaming (encode on the phone) instead.
 - **ADB over Wi-Fi (`adb tcpip 5555`) does not survive a reboot of the phone** (SM-G970F, 2026-11-30:
-  `service.adb.tcp.port=5555` while `persist.adb.tcp.port` is empty): turn it on again over the cable.
+  `service.adb.tcp.port=5555` while `persist.adb.tcp.port` is empty): the cable is needed again. With the window
+  running, plugging it in is enough: the window switches ADB over Wi-Fi back on after 10 s (not checked on the phone
+  yet).
   Whether wireless debugging stays on across a reboot of this phone is not measured yet. The bridge's own
   start after a boot does not need adb; adb is only the computer's second way to start it.
 - A phone that is switched off sends no mDNS goodbye. The window re-verifies the record after an attempt
