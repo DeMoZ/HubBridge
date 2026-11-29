@@ -22,7 +22,7 @@ class BootReceiver : BroadcastReceiver() {
         }
         if (!StartRules.decide(trigger, BridgePrefs(context).load()).start) return
         // Shown first, so that a refused start is never silent; the service removes it once it runs.
-        ResumeNotification.show(context, "Tap to turn it on")
+        ResumeNotification.show(context, context.getString(R.string.resume_tap))
         try {
             context.startForegroundService(BridgeService.triggerIntent(context, trigger))
         } catch (e: IllegalStateException) {
@@ -41,7 +41,7 @@ object ResumeNotification {
     fun show(context: Context, text: String) {
         val manager = context.getSystemService(NotificationManager::class.java)
         manager.createNotificationChannel(
-            NotificationChannel(CHANNEL, "HubBridge is off", NotificationManager.IMPORTANCE_DEFAULT)
+            NotificationChannel(CHANNEL, context.getString(R.string.channel_resume), NotificationManager.IMPORTANCE_DEFAULT)
         )
         val resume = PendingIntent.getForegroundService(
             context,
@@ -53,7 +53,7 @@ object ResumeNotification {
             ID,
             Notification.Builder(context, CHANNEL)
                 .setSmallIcon(R.drawable.ic_stat)
-                .setContentTitle("HubBridge is off")
+                .setContentTitle(context.getString(R.string.resume_title))
                 .setContentText(text)
                 .setContentIntent(resume)
                 .setAutoCancel(true)

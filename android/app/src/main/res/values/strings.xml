@@ -1,4 +1,56 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <string name="app_name">HubBridge</string>
+    <string name="app_name" translatable="false">HubBridge</string>
+
+    <!-- The one sentence of the screen. -->
+    <string name="status_off">HubBridge is off: computers can\'t connect.</string>
+    <string name="status_starting">HubBridge is starting…</string>
+    <string name="status_port_busy">HubBridge can\'t start: port %1$s is busy.</string>
+    <string name="status_start_refused">Android did not let HubBridge start. Press Turn on.</string>
+    <string name="status_pairing">Pairing: type the PIN below on your computer.</string>
+    <string name="status_connected">HubBridge is on. Connected to %1$s.</string>
+    <string name="status_waiting">HubBridge is on and waiting for %1$s. It connects by itself.</string>
+    <string name="status_nothing_paired">HubBridge is on. No computer is paired yet: press “Pair a new computer”.</string>
+
+    <string name="turn_on">Turn on</string>
+    <string name="turn_off">Turn off</string>
+    <string name="connection">Connection</string>
+    <string name="mode_lan">Wi-Fi/LAN + ADB</string>
+    <string name="mode_adb">ADB only</string>
+    <string name="address">Address: %1$s</string>
+    <string name="pair_new">Pair a new computer</string>
+    <string name="pair_once">Needed once for each computer</string>
+    <string name="pin_with_time">%1$s\n%2$d s left</string>
+    <string name="no_wifi">Wi-Fi is off: computers can reach the phone only over ADB.</string>
+    <string name="battery_warning">Android may stop HubBridge in the background.</string>
+    <string name="battery_allow">Allow in background</string>
+    <string name="battery_no_screen">This phone has no screen to allow it: set HubBridge to unrestricted in the battery settings.</string>
+
+    <string name="usb_devices">USB devices</string>
+    <string name="usb_none">No USB devices. Connect a hub or a device with an OTG adapter.</string>
+    <string name="usb_allowed">allowed</string>
+    <string name="usb_no_permission">no permission</string>
+    <string name="usb_rescan">Rescan USB</string>
+    <string name="usb_no_host">This phone reports no USB host support.</string>
+    <string name="paired_computers">Paired computers</string>
+    <string name="paired_none">None yet.</string>
+    <string name="forget">Forget %1$s (%2$s)</string>
+
+    <!-- Notifications. -->
+    <string name="channel_bridge">Bridge status</string>
+    <string name="channel_resume">HubBridge is off</string>
+    <string name="note_pin">Pairing PIN: %1$s</string>
+    <string name="note_mirroring">Showing %1$s\'s screen on %2$s</string>
+    <string name="note_connected">Connected to %1$s</string>
+    <string name="note_waiting">Waiting for %1$s</string>
+    <string name="note_nothing_paired">Waiting for a computer to pair</string>
+    <string name="note_content">%1$s · %2$s</string>
+    <plurals name="usb_count">
+        <item quantity="one">%1$d USB device</item>
+        <item quantity="other">%1$d USB devices</item>
+    </plurals>
+    <string name="resume_title">HubBridge is off</string>
+    <string name="resume_tap">Tap to turn it on</string>
+    <string name="resume_port_busy">Port %1$d is busy. Tap to try again</string>
+    <string name="resume_refused">Android did not let it start. Tap to turn it on</string>
 </resources>

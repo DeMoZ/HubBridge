@@ -52,6 +52,11 @@ android {
         }
     }
 
+    lint {
+        // Every text exists in English and Russian (`./gradlew lintDebug`).
+        error += "MissingTranslation"
+    }
+
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_17
         targetCompatibility = JavaVersion.VERSION_17

@@ -384,17 +384,17 @@ Rules for every task:
 
 ## 7. Phone screen and notification (stage 2)
 
-- [ ] 7.1 Add `PhoneStatus.kt` (pure): `of(on, running, lan, wifi, computers: List<String>, paired:
+- [x] 7.1 Add `PhoneStatus.kt` (pure): `of(on, running, lan, wifi, computers: List<String>, paired:
   List<String>, pairing: Boolean, error: ErrorKind?) -> Status(key, args)`, covering the spec's scenarios (on +
   connected, on + waiting for named paired computers, on + nothing paired, off, error port busy, pairing PIN,
   Wi-Fi off in LAN mode).
   - Verify: `PhoneStatusTest` passes (`./gradlew testDebugUnitTest`).
-- [ ] 7.2 Move every user-visible text of `MainActivity`, `BridgeService` (notification titles, texts, the
+- [x] 7.2 Move every user-visible text of `MainActivity`, `BridgeService` (notification titles, texts, the
   Stop action, the channel names) and `BootReceiver` into `res/values/strings.xml`, and add
   `res/values-ru/strings.xml` with every key.
   - Verify: a JVM test (or a Gradle `lint` check with `MissingTranslation` as an error) shows that every key in
     `values` exists in `values-ru`; `./gradlew lintDebug` has no `MissingTranslation`.
-- [ ] 7.3 Rebuild the `MainActivity` layout (D11).
+- [x] 7.3 Rebuild the `MainActivity` layout (D11).
   - Contents: the status sentence from `PhoneStatus`; one main button, Turn on / Turn off; a secondary
     "Connection" row with the two modes (changing it while on restarts the agent in the new mode and saves it);
     "Pair a new computer" with "Needed once for each computer" under it; the PIN view; the Wi-Fi-off line; the
@@ -402,7 +402,11 @@ Rules for every task:
     `Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS` with `package:com.demoz.hubbridge`, shown only while
     `!isIgnoringBatteryOptimizations`); the USB devices and the paired computers with Forget.
   - Verify: `./gradlew assembleDebug lintDebug` is clean.
-- [ ] 7.4 Notification wording, from `PhoneStatus`: "Connected to MacBook Pro" / "Waiting for MacBook Pro" /
+  - Note: `lintDebug` failed before this change on the manifest theme (`DeviceDefault.DayNight` needs API 29,
+    `minSdk` is 26); fixed with `AppTheme` in `values` and `values-v29`. Result: 0 errors, 8 warnings in code and
+    settings this task did not write. Also added under "Connection": the phone's address in Wi-Fi/LAN mode, for
+    "Connect by IP address" where discovery is blocked.
+- [x] 7.4 Notification wording, from `PhoneStatus`: "Connected to MacBook Pro" / "Waiting for MacBook Pro" /
   "Pairing PIN: 123456" / "Showing MacBook Pro's screen on HDMI Screen", with the mode and the USB device count
   as the content text, and "Turn off" as the action.
   - Verify: `PhoneStatusTest` covers the notification title choice.

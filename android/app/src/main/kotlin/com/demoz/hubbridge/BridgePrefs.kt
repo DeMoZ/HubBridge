@@ -1,5 +1,6 @@
 package com.demoz.hubbridge
 
+import android.annotation.SuppressLint
 import android.content.Context
 
 /** The user's choice, kept apart from whether the bridge runs right now. */
@@ -12,6 +13,7 @@ class BridgePrefs(context: Context) {
     }
 
     /** Written at once: the process may be killed right after the user turned the bridge off. */
+    @SuppressLint("ApplySharedPref")
     fun save(saved: Saved) {
         prefs.edit().putBoolean(KEY_ON, saved.on).putBoolean(KEY_LAN, saved.lan).commit()
     }

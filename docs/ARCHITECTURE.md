@@ -44,7 +44,7 @@ flowchart LR
 
 | Part | Language | Job |
 |---|---|---|
-| `MainActivity` | Kotlin | Start/stop (which saves the choice), Wi-Fi+ADB or ADB-only mode, PIN for pairing, device list, paired computers. Receives `USB_DEVICE_ATTACHED` so the user can tick "always open HubBridge" (persistent per-device permission). |
+| `MainActivity` | Kotlin | One status sentence and one Turn on / Turn off button (which saves the choice), then pairing, the mode (Wi-Fi/LAN + ADB or ADB only), the request to be exempt from battery optimization, a Wi-Fi-off line, the USB devices and the paired computers. The sentence and the notification title are chosen by the pure `PhoneStatus` (JVM tests); every text is a resource in English and Russian (lint: `MissingTranslation` is an error). Receives `USB_DEVICE_ATTACHED` so the user can tick "always open HubBridge" (persistent per-device permission). |
 | `StartRules`, `BridgePrefs` | Kotlin | The saved choice (on/off and mode, `SharedPreferences("bridge")`, default off with Wi-Fi/LAN) kept apart from whether the bridge runs. Every start and stop goes through the pure `StartRules.decide` (JVM tests): a boot, an app update, a sticky restart and an automatic start from a computer start only when the choice is on and never change it; only the user's actions and a requested start or stop from a computer do. |
 | `BootReceiver` | Kotlin | `BOOT_COMPLETED` (after the first unlock) and `MY_PACKAGE_REPLACED`, nothing else: starts the service when the choice is on. It first posts "HubBridge is off: tap to turn it on" on its own channel; the service removes it once the agent runs, so a refused start (or a busy port) is never silent. |
 | `ControlActivity`, `StatusProvider` | Kotlin | The adb entry points, guarded by `android.permission.DUMP` (the shell user and the system only). The activity has no UI and never opens a pairing window; the provider is read-only and returns one row `on, lan, running, port, error` (no secrets). |
@@ -294,6 +294,7 @@ HubBridge/
 │   └── app/src/main/kotlin/com/demoz/hubbridge/
 │       ├── MainActivity.kt    UI
 │       ├── BridgeService.kt   foreground service, locks, NSD, USB events
+│       ├── PhoneStatus.kt     which sentence the screen and the notification say (pure, JVM tests)
 │       ├── StartRules.kt      the saved choice and when the bridge starts (pure, JVM tests)
 │       ├── BridgePrefs.kt     the saved choice on disk
 │       ├── BootReceiver.kt    start after a boot or an update; the "tap to turn it on" notification

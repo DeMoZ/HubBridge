@@ -33,9 +33,6 @@ import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.CopyOnWriteArraySet
 import java.util.concurrent.Executors
 
-/** Why the bridge is not running although it was asked to. */
-enum class ErrorKind { PORT_BUSY, START_REFUSED }
-
 /**
  * Foreground service that keeps the bridge alive with the screen off: runs the native
  * agent, holds a partial wake lock and a low-latency Wi-Fi lock, announces itself on NSD,
@@ -215,7 +212,7 @@ class BridgeService : Service(), NativeAgent.Callbacks {
         if (!running) {
             lastError = "Cannot start the agent on port $PORT: is the port busy? (see logcat, tag HubBridge)"
             lastErrorKind = ErrorKind.PORT_BUSY
-            ResumeNotification.show(this, "Port $PORT is busy. Tap to try again")
+            ResumeNotification.show(this, getString(R.string.resume_port_busy, PORT))
             notifyChanged()
             return false
         }
@@ -279,6 +276,9 @@ class BridgeService : Service(), NativeAgent.Callbacks {
     override fun onConfigurationChanged(newConfig: Configuration) {
         super.onConfigurationChanged(newConfig)
         displayWatcher.push()
+        // The language may be what changed.
+        createChannel()
+        notifyChanged()
     }
 
     private fun acquireLocks() {
@@ -371,27 +371,42 @@ class BridgeService : Service(), NativeAgent.Callbacks {
         for (l in listeners) l()
     }
 
+    /** Also renames the channel after a change of the phone's language. */
     private fun createChannel() {
-        val ch = NotificationChannel(CHANNEL, "Bridge status", NotificationManager.IMPORTANCE_LOW)
+        val ch = NotificationChannel(CHANNEL, getString(R.string.channel_bridge), NotificationManager.IMPORTANCE_LOW)
         getSystemService(NotificationManager::class.java).createNotificationChannel(ch)
+    }
+
+    private fun title(s: Status): String {
+        val text = when (s.key) {
+            Status.Key.PIN, Status.Key.PAIRING -> R.string.note_pin
+            Status.Key.MIRRORING -> R.string.note_mirroring
+            Status.Key.CONNECTED -> R.string.note_connected
+            Status.Key.WAITING -> R.string.note_waiting
+            Status.Key.NOTHING_PAIRED -> R.string.note_nothing_paired
+            Status.Key.OFF, Status.Key.STARTING, Status.Key.PORT_BUSY, Status.Key.START_REFUSED ->
+                R.string.status_starting
+        }
+        return getString(text, *s.args.toTypedArray())
     }
 
     private fun buildNotification(): Notification {
         val st = statusOrNull()
-        val sessions = computers(st).size
-        val computersText = "Connected to $sessions computer" + if (sessions > 1) "s" else ""
         // A mirror's video connection names the computer whose screen is shown.
         val mirrorHost = sessions(st).firstOrNull { it.optBoolean("media") }?.optString("host_name")
-        val shownOn = mirrorOutput.shownOn
-        val mirroring = if (mirrorHost != null && shownOn != null) "Showing $mirrorHost's screen on $shownOn" else null
         val devices = st?.optInt("devices") ?: 0
-        val title = when {
-            pin.isNotEmpty() && st?.optBoolean("pairing_active") == true -> "Pairing PIN: $pin"
-            mirroring != null -> mirroring
-            sessions > 0 -> computersText
-            else -> "Waiting for a computer"
+        val shownPin = pin.takeIf { it.isNotEmpty() && st?.optBoolean("pairing_active") == true }
+        val title = if (!running) {
+            getString(R.string.status_starting)
+        } else {
+            title(
+                PhoneStatus.title(
+                    shownPin, mirrorHost, mirrorOutput.shownOn,
+                    computers(st).map { it.optString("host_name") }, pairedNames(st),
+                )
+            )
         }
-        val mode = if (lanMode) "Wi-Fi/LAN + ADB" else "ADB only"
+        val mode = getString(if (lanMode) R.string.mode_lan else R.string.mode_adb)
         val open = PendingIntent.getActivity(
             this, 0, Intent(this, MainActivity::class.java), PendingIntent.FLAG_IMMUTABLE
         )
@@ -402,11 +417,11 @@ class BridgeService : Service(), NativeAgent.Callbacks {
             .setSmallIcon(R.drawable.ic_stat)
             .setContentTitle(title)
             .setContentText(
-                if (mirroring != null) "$computersText · $devices USB device(s)" else "$mode · port $port · $devices USB device(s)"
+                getString(R.string.note_content, mode, resources.getQuantityString(R.plurals.usb_count, devices, devices))
             )
             .setContentIntent(open)
             .setOngoing(true)
-            .addAction(Notification.Action.Builder(null, "Stop", stop).build())
+            .addAction(Notification.Action.Builder(null, getString(R.string.turn_off), stop).build())
             .build()
     }
 
@@ -465,7 +480,7 @@ class BridgeService : Service(), NativeAgent.Callbacks {
             Log.w(TAG, "Android refused to start the bridge", e)
             lastError = "Android did not let HubBridge start: ${e.message}"
             lastErrorKind = ErrorKind.START_REFUSED
-            ResumeNotification.show(context, "Tap to turn it on")
+            ResumeNotification.show(context, context.getString(R.string.resume_refused))
             for (l in listeners) l()
         }
 
@@ -482,6 +497,11 @@ class BridgeService : Service(), NativeAgent.Callbacks {
 
         /** The sessions that are computers: a mirror's video connection is not another one. */
         fun computers(status: JSONObject?): List<JSONObject> = sessions(status).filter { !it.optBoolean("media") }
+
+        fun pairedNames(status: JSONObject?): List<String> {
+            val all = status?.optJSONArray("paired_hosts") ?: return emptyList()
+            return (0 until all.length()).map { all.getJSONObject(it).optString("name") }
+        }
 
         fun sessions(status: JSONObject?): List<JSONObject> {
             val all = status?.optJSONArray("sessions") ?: return emptyList()

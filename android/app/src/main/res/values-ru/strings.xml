@@ -1,0 +1,54 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="status_off">HubBridge выключен: компьютеры не могут подключиться.</string>
+    <string name="status_starting">HubBridge запускается…</string>
+    <string name="status_port_busy">HubBridge не может запуститься: порт %1$s занят.</string>
+    <string name="status_start_refused">Android не дал HubBridge запуститься. Нажмите «Включить».</string>
+    <string name="status_pairing">Сопряжение: введите PIN ниже на компьютере.</string>
+    <string name="status_connected">HubBridge включён. Подключён: %1$s.</string>
+    <string name="status_waiting">HubBridge включён и ждёт: %1$s. Подключение произойдёт само.</string>
+    <string name="status_nothing_paired">HubBridge включён. Пока нет сопряжённых компьютеров: нажмите «Подключить новый компьютер».</string>
+
+    <string name="turn_on">Включить</string>
+    <string name="turn_off">Выключить</string>
+    <string name="connection">Подключение</string>
+    <string name="mode_lan">Wi-Fi/LAN + ADB</string>
+    <string name="mode_adb">Только ADB</string>
+    <string name="address">Адрес: %1$s</string>
+    <string name="pair_new">Подключить новый компьютер</string>
+    <string name="pair_once">Нужно один раз для каждого компьютера</string>
+    <string name="pin_with_time">%1$s\nосталось %2$d с</string>
+    <string name="no_wifi">Wi-Fi выключен: компьютеры достанут телефон только через ADB.</string>
+    <string name="battery_warning">Android может остановить HubBridge в фоне.</string>
+    <string name="battery_allow">Разрешить работу в фоне</string>
+    <string name="battery_no_screen">На этом телефоне нет такого окна: в настройках батареи разрешите HubBridge работу без ограничений.</string>
+
+    <string name="usb_devices">USB-устройства</string>
+    <string name="usb_none">Нет USB-устройств. Подключите хаб или устройство через OTG-адаптер.</string>
+    <string name="usb_allowed">разрешено</string>
+    <string name="usb_no_permission">нет разрешения</string>
+    <string name="usb_rescan">Обновить список USB</string>
+    <string name="usb_no_host">Телефон сообщает, что не поддерживает USB-хост.</string>
+    <string name="paired_computers">Сопряжённые компьютеры</string>
+    <string name="paired_none">Пока нет.</string>
+    <string name="forget">Забыть %1$s (%2$s)</string>
+
+    <string name="channel_bridge">Состояние моста</string>
+    <string name="channel_resume">HubBridge выключен</string>
+    <string name="note_pin">PIN сопряжения: %1$s</string>
+    <string name="note_mirroring">Экран %1$s на %2$s</string>
+    <string name="note_connected">Подключён: %1$s</string>
+    <string name="note_waiting">Ожидание: %1$s</string>
+    <string name="note_nothing_paired">Ожидание компьютера для сопряжения</string>
+    <string name="note_content">%1$s · %2$s</string>
+    <plurals name="usb_count">
+        <item quantity="one">%1$d USB-устройство</item>
+        <item quantity="few">%1$d USB-устройства</item>
+        <item quantity="many">%1$d USB-устройств</item>
+        <item quantity="other">%1$d USB-устройства</item>
+    </plurals>
+    <string name="resume_title">HubBridge выключен</string>
+    <string name="resume_tap">Нажмите, чтобы включить</string>
+    <string name="resume_port_busy">Порт %1$d занят. Нажмите, чтобы попробовать снова</string>
+    <string name="resume_refused">Android не дал запуститься. Нажмите, чтобы включить</string>
+</resources>
