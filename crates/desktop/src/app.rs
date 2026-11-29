@@ -26,6 +26,8 @@ use crate::{donations, net, update};
 mod mirroring;
 use mirroring::{DisplaysView, MirrorSlot, MirrorView};
 mod phone;
+#[cfg(test)]
+pub use phone::ADVICE_KEYS;
 use phone::{AdviceView, OtherPhone, PairingGate, PathStep, Verdict};
 mod reconnect;
 use reconnect::{BridgeCheck, Down};

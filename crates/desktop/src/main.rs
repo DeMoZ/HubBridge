@@ -897,6 +897,31 @@ mod tests {
         keys
     }
 
+    /// Every cause the controller can name has its sentence, and every toast by key its text.
+    #[test]
+    fn every_advice_and_toast_key_has_a_text() {
+        const TOASTS: [&str; 8] = [
+            "installedRunning",
+            "installedPair",
+            "installedOpen",
+            "phoneStarted",
+            "phoneStartNotRunning",
+            "phoneStartOpened",
+            "phoneStartFailed",
+            "phoneStartNoAdb",
+        ];
+        for lang in ["en", "ru"] {
+            let keys = i18n_keys(lang);
+            for advice in crate::app::ADVICE_KEYS {
+                let key = format!("adv_{advice}");
+                assert!(keys.contains(key.as_str()), "`{key}` is missing in `{lang}`");
+            }
+            for key in TOASTS {
+                assert!(keys.contains(key), "`{key}` is missing in `{lang}`");
+            }
+        }
+    }
+
     #[test]
     fn i18n_keys_match() {
         let (en, ru) = (i18n_keys("en"), i18n_keys("ru"));

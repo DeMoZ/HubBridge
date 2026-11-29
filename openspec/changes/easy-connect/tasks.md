@@ -266,7 +266,7 @@ Rules for every task:
 
 ## 5. Window page: the cause sentence, one button, the idle panel (stage 1)
 
-- [ ] 5.1 In `ui/index.html` `renderConn()`, for `connecting` / `reconnecting` / `needs_pair`:
+- [x] 5.1 In `ui/index.html` `renderConn()`, for `connecting` / `reconnecting` / `needs_pair`:
   - show `t("adv_" + c.advice.key, args)` as the main line;
   - show one button by `c.advice.action`: `connect` → "Try now", `phone_start` → "Start on phone",
     `install` → "Install app", `local_network` → "Open Local Network settings", `pair` → "Pair";
@@ -277,7 +277,7 @@ Rules for every task:
   `open_local_network`), and keep `put()` focus behavior.
   - Verify: `cargo test -p hubbridge-desktop` (translation-key, contrast, `put()` focus-host and no-`ipc`
     tests) passes.
-- [ ] 5.2 Texts in en and ru, in the `I18N` blocks.
+- [x] 5.2 Texts in en and ru, in the `I18N` blocks.
   - Advice keys: `adv_phone_not_seen`, `adv_phone_answers_fails`, `adv_bridge_not_running`, `adv_bridge_off`,
     `adv_not_installed`, `adv_local_network`, `adv_pairing_lost`, `adv_app_too_old`, `adv_app_too_new`,
     `adv_other_phone`.
@@ -289,7 +289,7 @@ Rules for every task:
     (needed once for each computer). Enter the 6-digit PIN."
   - Verify: the existing test that every `en` key has a `ru` key passes. Add a test that every key `advise` can
     return has an `adv_` text in both languages: it parses the page, like the existing guard tests.
-- [ ] 5.3 Idle panel for paired users.
+- [x] 5.3 Idle panel for paired users.
   - When `M.agents.some(a => a.paired)`, the idle panel shows "Your phones" with each paired phone's link chip
     and Connect, instead of the three setup steps. With no paired phone the steps stay.
   - The phone card on "USB and ADB" shows `autoStarted` / `bridgeOff` notes from `PhoneView`.

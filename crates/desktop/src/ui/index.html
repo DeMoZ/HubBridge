@@ -273,6 +273,11 @@ input.field::placeholder { color: var(--text-2); opacity: 1; }
 .step b { display: block; font-size: var(--fs-m); margin-bottom: 4px; color: var(--text-1); }
 .step i { font-style: normal; display: inline-grid; place-items: center; width: 28px; height: 28px; border-radius: 50%; border: 2px solid var(--accent); color: var(--accent); font-weight: 700; font-size: var(--fs-s); margin-bottom: var(--sp-2); font-variant-numeric: tabular-nums; }
 .err-line { color: var(--err); font-size: var(--fs-s); margin-top: var(--sp-2); }
+.advice { color: var(--text-1); max-width: 60ch; margin: 0 auto; }
+.detail { margin-top: var(--sp-3); }
+.detail summary { justify-content: center; }
+.mine { max-width: 520px; margin: var(--sp-3) auto 0; text-align: left; }
+.mine .card .btn { margin-left: auto; }
 
 /* devices */
 .devgrid { display: grid; grid-template-columns: repeat(auto-fill, minmax(300px, 1fr)); gap: var(--sp-3); }
@@ -506,7 +511,7 @@ const I18N = {
     wireless: "Wireless debugging (Android 11+)",
     wirelessHelp: "Phone: Developer options → Wireless debugging → Pair device with pairing code. Enter the IP:port and code it shows.",
     pairCode: "Pair with code", adbConnect: "adb connect", usb: "USB devices on the phone",
-    pairTitle: "Pair with the phone", pairHelp: "On the phone: HubBridge → Start → Pair a new computer. Enter the 6-digit PIN.",
+    pairTitle: "Pair with the phone", pairHelp: "On the phone: HubBridge → Pair a new computer (needed once for each computer). Enter the 6-digit PIN.",
     cancel: "Cancel", close: "Close", pair: "Pair", disconnect: "Disconnect", forget: "Forget",
     paired: "paired", newAgent: "not paired", noAgents: "No phones found yet. Start HubBridge on the phone (same Wi-Fi).",
     noAdb: "adb is not installed: {hint}. Needed only for the cable, installing the app and ADB over Wi-Fi.",
@@ -520,7 +525,7 @@ const I18N = {
     localNet: "macOS may be blocking HubBridge's Local Network access: allow it in System Settings → Privacy & Security → Local Network.",
     idleTitle: "Connect a phone", idleText: "Pick a phone on the left, or follow the steps.",
     s1: "Install", s1t: "Plug the phone in by USB (debugging on) and press Install app.",
-    s2: "Start", s2t: "On the phone: HubBridge → Start: Wi-Fi/LAN + ADB → Pair a new computer.",
+    s2: "Turn on", s2t: "On the phone: open HubBridge and press Turn on, then Pair a new computer",
     s3: "Pair", s3t: "Press Pair next to the phone here and type the PIN it shows.",
     connecting: "Connecting to {t}…", reconnecting: "Reconnecting to {t}…", connected: "Connected",
     needsPair: "{t} needs pairing", needsPairText: "This computer is not paired with the phone (or the phone forgot it).",
@@ -559,13 +564,34 @@ const I18N = {
     updRestarting: "Update downloaded, restarting…", updFailed: "The update wasn't installed: {err}",
     updNoFile: "Version {v} is out, but it has no download for this system.",
     updWaitBusy: "Wait until the phone action finishes, then update.", updBridges: "Running serial bridges will stop.",
+    adv_phone_not_seen: "Can't reach {name}. Turn the phone on, unlock it, and keep it on the same Wi-Fi as this computer. HubBridge keeps trying.",
+    adv_phone_answers_fails: "{name} is on the network, but the connection fails. HubBridge keeps trying.",
+    adv_bridge_not_running: "HubBridge isn't running on the phone.",
+    adv_bridge_off: "HubBridge is turned off on the phone.",
+    adv_not_installed: "HubBridge isn't installed on the phone.",
+    adv_local_network: "macOS is blocking HubBridge from the local network.",
+    adv_pairing_lost: "The phone doesn't know this computer any more (the app was reinstalled, or this computer was removed on the phone). On the phone press Pair a new computer, then Pair here.",
+    adv_app_too_old: "The phone app is too old for this HubBridge.",
+    adv_app_too_new: "The phone app is newer than this HubBridge: update HubBridge on this computer.",
+    adv_other_phone: "Another phone answers at the address {name} had. HubBridge keeps trying.",
+    tryNow: "Try now", startOnPhone: "Start on phone", openLocalNet: "Open Local Network settings",
+    autoStarted: "Started HubBridge on the phone", bridgeOff: "HubBridge is turned off on the phone",
+    installedRunning: "HubBridge {v} installed and running on {device}. It connects by itself.",
+    installedPair: "HubBridge {v} installed on {device}. On the phone press Pair a new computer, then Pair here.",
+    installedOpen: "HubBridge {v} installed on {device}. Open it on the phone and turn it on.",
+    phoneStarted: "HubBridge is running on the phone.",
+    phoneStartNotRunning: "The phone got the request, but HubBridge didn't start. Open it on the phone.",
+    phoneStartOpened: "Opened HubBridge on the phone: turn it on there.",
+    phoneStartFailed: "Couldn't start HubBridge on the phone: {err}",
+    phoneStartNoAdb: "adb doesn't see the phone any more.",
+    yourPhones: "Your phones",
   },
   ru: {
     network: "В этой сети", byAddress: "Подключиться по IP-адресу", connect: "Подключить", adb: "USB и ADB",
     wireless: "Беспроводная отладка (Android 11+)",
     wirelessHelp: "Телефон: Параметры разработчика → Отладка по Wi-Fi → Подключить с кодом. Введите показанные IP:порт и код.",
     pairCode: "Сопрячь по коду", adbConnect: "adb connect", usb: "USB-устройства телефона",
-    pairTitle: "Сопряжение с телефоном", pairHelp: "На телефоне: HubBridge → Start → Pair a new computer. Введите 6-значный PIN.",
+    pairTitle: "Сопряжение с телефоном", pairHelp: "На телефоне: HubBridge → «Подключить новый компьютер» (нужно один раз для каждого компьютера). Введите 6-значный PIN.",
     cancel: "Отмена", close: "Закрыть", pair: "Сопрячь", disconnect: "Отключить", forget: "Забыть",
     paired: "сопряжён", newAgent: "не сопряжён", noAgents: "Телефоны пока не найдены. Запустите HubBridge на телефоне (та же Wi-Fi сеть).",
     noAdb: "adb не установлен: {hint}. Он нужен только для кабеля, установки приложения и ADB по Wi-Fi.",
@@ -579,7 +605,7 @@ const I18N = {
     localNet: "Возможно, macOS не даёт HubBridge доступ к локальной сети: разрешите его в «Системные настройки» → «Конфиденциальность и безопасность» → «Локальная сеть».",
     idleTitle: "Подключите телефон", idleText: "Выберите телефон слева или пройдите шаги.",
     s1: "Установка", s1t: "Подключите телефон по USB (отладка включена) и нажмите «Установить приложение».",
-    s2: "Запуск", s2t: "На телефоне: HubBridge → Start: Wi-Fi/LAN + ADB → Pair a new computer.",
+    s2: "Включение", s2t: "На телефоне откройте HubBridge и нажмите «Включить», затем «Подключить новый компьютер»",
     s3: "Сопряжение", s3t: "Нажмите «Сопрячь» у телефона здесь и введите показанный PIN.",
     connecting: "Подключение к {t}…", reconnecting: "Переподключение к {t}…", connected: "Подключено",
     needsPair: "{t}: нужно сопряжение", needsPairText: "Этот компьютер не сопряжён с телефоном (или телефон его забыл).",
@@ -618,6 +644,27 @@ const I18N = {
     updRestarting: "Обновление скачано, перезапуск…", updFailed: "Обновление не установлено: {err}",
     updNoFile: "Вышла версия {v}, но для этой системы в ней нет файла для скачивания.",
     updWaitBusy: "Дождитесь окончания действия с телефоном, потом обновляйте.", updBridges: "Запущенные мосты последовательных портов остановятся.",
+    adv_phone_not_seen: "Не удаётся связаться с {name}. Включите телефон, разблокируйте его и держите в той же сети Wi-Fi, что и этот компьютер. HubBridge продолжает попытки.",
+    adv_phone_answers_fails: "{name} виден в сети, но подключиться не получается. HubBridge продолжает попытки.",
+    adv_bridge_not_running: "HubBridge на телефоне не запущен.",
+    adv_bridge_off: "HubBridge выключен на телефоне.",
+    adv_not_installed: "HubBridge не установлен на телефоне.",
+    adv_local_network: "macOS не даёт HubBridge доступ к локальной сети.",
+    adv_pairing_lost: "Телефон больше не знает этот компьютер (приложение переустановили или компьютер удалили на телефоне). На телефоне нажмите «Подключить новый компьютер», затем «Сопрячь» здесь.",
+    adv_app_too_old: "Приложение на телефоне слишком старое для этой версии HubBridge.",
+    adv_app_too_new: "Приложение на телефоне новее этой версии HubBridge: обновите HubBridge на компьютере.",
+    adv_other_phone: "По прежнему адресу {name} отвечает другой телефон. HubBridge продолжает попытки.",
+    tryNow: "Попробовать сейчас", startOnPhone: "Запустить на телефоне", openLocalNet: "Открыть настройки локальной сети",
+    autoStarted: "HubBridge запущен на телефоне отсюда", bridgeOff: "HubBridge выключен на телефоне",
+    installedRunning: "HubBridge {v} установлен и запущен на {device}. Он подключается сам.",
+    installedPair: "HubBridge {v} установлен на {device}. На телефоне нажмите «Подключить новый компьютер», затем «Сопрячь» здесь.",
+    installedOpen: "HubBridge {v} установлен на {device}. Откройте его на телефоне и включите.",
+    phoneStarted: "HubBridge на телефоне запущен.",
+    phoneStartNotRunning: "Телефон получил запрос, но HubBridge не запустился. Откройте его на телефоне.",
+    phoneStartOpened: "HubBridge открыт на телефоне: включите его там.",
+    phoneStartFailed: "Не удалось запустить HubBridge на телефоне: {err}",
+    phoneStartNoAdb: "adb больше не видит телефон.",
+    yourPhones: "Ваши телефоны",
   },
 };
 const LANG = (navigator.language || "en").toLowerCase().startsWith("ru") ? "ru" : "en";
@@ -759,9 +806,17 @@ function renderPhones() {
     return `<div class="card">
       <div class="row"><span class="name" title="${esc(p.model ?? p.key)}">${esc(p.model ?? p.key)}</span>${chips}</div>
       <div class="sub">${p.app_version ? t("appV", { v: esc(p.app_version) }) : t("notInstalled")}${p.wifi_addr ? ` · <span class="mono sel">${esc(p.wifi_addr)}</span>` : ""}</div>
-      ${hints}${p.wifi_refused ? `<div class="sub warnline">${t("wifiRefused")}</div>` : ""}
+      ${hints}${p.wifi_refused ? `<div class="sub warnline">${t("wifiRefused")}</div>` : ""}${phoneNotes(p)}
       <div class="row">${acts.join("")}</div></div>`;
   }).join(""));
+}
+
+// What the window did to the phone app, or found about it, over adb.
+function phoneNotes(p) {
+  const notes = [];
+  if (p.auto_started_ms && Date.now() - p.auto_started_ms < 600000) notes.push(`<div class="sub">${t("autoStarted")}</div>`);
+  if (p.bridge === "off") notes.push(`<div class="sub warnline">${t("bridgeOff")}</div>`);
+  return notes.join("");
 }
 
 function spark(rtt) {
@@ -795,17 +850,52 @@ function renderConn() {
   }
   if (c.state === "connecting" || c.state === "reconnecting") {
     return put("conn", `<div class="empty"><h1>${t(c.state, { t: esc(c.target_label) })}</h1>
-      ${c.error ? `<div class="err-line sel">${esc(c.error)}</div>` : ""}
-      <div class="row" style="justify-content:center;margin-top:12px">${btn(t("cancel"), data({ act: "disconnect" }), "small")}</div></div>`);
+      ${adviceLine(c)}
+      <div class="row" style="justify-content:center;margin-top:12px">${adviceButton(c)}${btn(t("cancel"), data({ act: "disconnect" }), "small")}</div>${rawDetail(c)}</div>`);
   }
   if (c.state === "needs_pair") {
-    const tg = c.target || {};
-    return put("conn", `<div class="empty"><h1>${t("needsPair", { t: esc(c.target_label) })}</h1><div>${t("needsPairText")}</div>
-      ${c.error ? `<div class="err-line sel">${esc(c.error)}</div>` : ""}
-      <div class="row" style="justify-content:center;margin-top:14px">${btn(t("pair"), data({ act: "pair", kind: tg.kind, value: tg.value, who: c.target_label }), "primary")}</div></div>`);
+    // Without a cause (a phone that was never paired) the panel's own words and Pair button.
+    const line = c.advice ? adviceLine(c) : `<div>${t("needsPairText")}</div>`;
+    return put("conn", `<div class="empty"><h1>${t("needsPair", { t: esc(c.target_label) })}</h1>${line}
+      <div class="row" style="justify-content:center;margin-top:14px">${c.advice ? adviceButton(c) : pairButton(c)}</div>${rawDetail(c)}</div>`);
+  }
+  const paired = M.agents.filter((a) => a.paired);
+  if (paired.length) {
+    return put("conn", `<div class="empty"><h1>${t("yourPhones")}</h1><div class="mine">${paired.map((a) =>
+      `<div class="card"><div class="row"><span class="name" title="${esc(a.name)}">${esc(a.name)}</span><span class="chip ${a.link === "not_seen" ? "" : "ok"}">${t("link_" + a.link)}</span>${btn(t("connect"), data({ act: "connect", kind: "agent", value: a.agent_id }), "small primary")}</div></div>`).join("")}</div></div>`);
   }
   put("conn", `<div class="empty"><h1>${t("idleTitle")}</h1><div>${t("idleText")}</div>
     <div class="steps"><div class="step"><i>1</i><b>${t("s1")}</b>${t("s1t")}</div><div class="step"><i>2</i><b>${t("s2")}</b>${t("s2t")}</div><div class="step"><i>3</i><b>${t("s3")}</b>${t("s3t")}</div></div></div>`);
+}
+
+// Why the window can't connect: one sentence and at most one button (`conn.advice`), with the
+// raw error under "Details".
+const adviceLine = (c) => (c.advice ? `<div class="advice sel">${esc(t("adv_" + c.advice.key, c.advice.args))}</div>` : "");
+function pairButton(c) {
+  const tg = c.target || {};
+  return btn(t("pair"), data({ act: "pair", kind: tg.kind, value: tg.value, who: c.target_label }), "small primary");
+}
+function adviceButton(c) {
+  const a = c.advice;
+  if (!a) return "";
+  const args = a.args || {}, tg = c.target || {};
+  switch (a.action) {
+    case "connect": return btn(t("tryNow"), data({ act: "connect", kind: tg.kind, value: tg.value }), "small primary");
+    case "phone_start": return btn(t("startOnPhone"), data({ act: "phone_start", key: args.phone }), "small primary", M.busy.includes("phonestart:" + args.phone));
+    case "install": return btn(t("installApp"), data({ act: "install", serial: args.serial }), "small primary", M.busy.includes("install:" + args.serial));
+    case "local_network": return btn(t("openLocalNet"), data({ act: "open_local_network" }), "small primary");
+    case "pair": return pairButton(c);
+    default: return "";
+  }
+}
+// Whether "Details" is open, kept here so a re-render does not close it.
+let detailOpen = false;
+document.addEventListener("toggle", (e) => { if (e.target.id === "connDetail") detailOpen = e.target.open; }, true);
+function rawDetail(c) {
+  if (!c.detail) return "";
+  const reason = c.advice && c.advice.args && c.advice.args.err;
+  return `<details id="connDetail" class="detail" ${detailOpen ? "open" : ""}><summary id="connDetailHead">${t("details")}</summary>
+    <div class="err-line sel">${esc(c.detail)}</div>${reason ? `<div class="err-line sel">${esc(reason)}</div>` : ""}</details>`;
 }
 
 // The frame rate chosen per display, kept here so a re-render does not lose it.
@@ -819,8 +909,8 @@ const statsText = (s) => t("mirrorStats", {
 
 // The adb transport of the connected phone, for updating its app.
 function appSerial() {
-  const tg = M.conn.target;
-  if (tg && tg.kind === "adb") return tg.value;
+  const linked = M.adb.phones.find((p) => p.key === M.conn.phone && p.action_serial);
+  if (linked) return linked.action_serial;
   const ready = M.adb.phones.filter((p) => p.action_serial);
   return ready.length === 1 ? ready[0].action_serial : null;
 }
@@ -1019,7 +1109,9 @@ window.onState = (m) => {
   if (M.update.offer > lastOffer) { lastOffer = M.update.offer; offerUpdate(); }
   if (M.mirror.permission > lastPermission) { lastPermission = M.mirror.permission; openSheet("permModal"); }
 };
+// `text` is a ready text, or a key with its arguments for the page to translate.
 window.onToast = (kind, text) => {
+  if (typeof text === "object") text = t(text.key, text.args);
   const el = document.createElement("div");
   el.className = "toast " + (kind === "err" ? "err" : "");
   const dot = document.createElement("span"); dot.className = "td";
@@ -1122,6 +1214,8 @@ document.addEventListener("click", (e) => {
     case "forget": send({ action: "forget", agent_id: d.id }); break;
     case "grant": send({ action: "grant", id: Number(d.id) }); break;
     case "install": send({ action: "install", serial: d.serial }); break;
+    case "phone_start": send({ action: "phone_start", key: d.key }); break;
+    case "open_local_network": send({ action: "open_local_network_settings" }); break;
     case "adbwifi": send({ action: "adb_wifi", serial: d.serial }); break;
     case "adbwifioff": send({ action: "adb_wifi_off", key: d.key }); break;
     case "serialstart": {
