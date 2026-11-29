@@ -65,7 +65,12 @@ pub enum LinkError {
     #[error("protocol version mismatch: ours {ours}, theirs {theirs}")]
     Version { ours: u16, theirs: u16 },
     #[error("agent rejected the connection ({code:?}): {message}")]
-    Rejected { code: HelloError, message: String },
+    Rejected {
+        code: HelloError,
+        message: String,
+        /// The id the rejecting agent gave in its hello (empty on the agent's own side).
+        agent_id: String,
+    },
     #[error("pairing failed: wrong PIN, or the PIN expired")]
     PairingFailed,
     #[error("authentication failed: the agent does not accept the stored key (pair again)")]
@@ -432,7 +437,13 @@ where
         });
     }
     let their_spake = match server.result {
-        HelloResult::Rejected { code, message } => return Err(LinkError::Rejected { code, message }),
+        HelloResult::Rejected { code, message } => {
+            return Err(LinkError::Rejected {
+                code,
+                message,
+                agent_id: server.agent_id,
+            });
+        }
         HelloResult::Proceed { spake_msg } => spake_msg,
     };
 
@@ -579,7 +590,11 @@ where
                 message: message.clone(),
             };
             write_record(&mut w, &proto::encode(&server)?).await?;
-            return Err(LinkError::Rejected { code, message });
+            return Err(LinkError::Rejected {
+                code,
+                message,
+                agent_id: String::new(),
+            });
         }
         ServerDecision::Pair { pin } => {
             let Intent::Pair { spake_msg } = &received.hello.intent else {

@@ -9,6 +9,7 @@ pub mod client;
 pub mod discovery;
 pub mod format;
 pub mod install;
+pub mod lan;
 pub mod mirror;
 pub mod msc;
 pub mod serial;
@@ -20,11 +21,23 @@ use std::time::Duration;
 use anyhow::{Context, Result, bail};
 use hubbridge_proto::DEFAULT_PORT;
 
-pub use client::{Client, ClientEvent};
+pub use client::{Client, ClientEvent, ConnectErrorKind, error_kind};
 pub use store::Store;
 
 /// How long name/id lookups browse mDNS.
 pub const RESOLVE_BROWSE: Duration = Duration::from_millis(2500);
+
+/// A paired agent's last address, when it is worth trying again. A loopback address was an
+/// `adb forward` port (or a simulator on this computer): whatever listens there now is not
+/// known to be the phone. Older versions saved such addresses.
+pub fn saved_lan_addr(last_addr: Option<&str>) -> Option<SocketAddr> {
+    last_addr?.parse::<SocketAddr>().ok().filter(|a| !a.ip().is_loopback())
+}
+
+/// A name or id that neither mDNS nor the key store gives an address for.
+#[derive(Debug, thiserror::Error)]
+#[error("{0}")]
+pub struct NotFound(pub String);
 
 /// Turn a user-given target into addresses to try, best first.
 ///
@@ -76,7 +89,7 @@ pub async fn resolve(target: Option<&str>, store: &Store) -> Result<Vec<SocketAd
         }
     }
     if let Some((_, agent)) = paired
-        && let Some(addr) = agent.last_addr.as_deref().and_then(|a| a.parse().ok())
+        && let Some(addr) = saved_lan_addr(agent.last_addr.as_deref())
         && !addrs.contains(&addr)
     {
         addrs.push(addr);
@@ -92,5 +105,38 @@ pub async fn resolve(target: Option<&str>, store: &Store) -> Result<Vec<SocketAd
     if !addrs.is_empty() {
         return Ok(addrs);
     }
-    bail!("cannot find agent '{target}' (not on mDNS, no saved address)")
+    Err(NotFound(format!("cannot find agent '{target}' (not on mDNS, no saved address)")).into())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::store::PairedAgent;
+
+    #[test]
+    fn a_saved_loopback_address_is_not_tried() {
+        let path = std::env::temp_dir()
+            .join(format!("hubbridge-test-lib-{}", hubbridge_link::random_id()))
+            .join("host.json");
+        let mut store = Store::load(&path).unwrap();
+        store.data.agents.insert(
+            "abc".into(),
+            PairedAgent {
+                name: "Phone".into(),
+                key: hubbridge_link::Secret::random(),
+                last_addr: Some("127.0.0.1:53647".into()),
+                paired_at_ms: 0,
+            },
+        );
+        let (_, agent) = store.find("abc").unwrap().unwrap();
+        assert_eq!(saved_lan_addr(agent.last_addr.as_deref()), None);
+        assert_eq!(saved_lan_addr(Some("[::1]:47800")), None);
+        assert_eq!(
+            saved_lan_addr(Some("192.168.1.108:47800")),
+            Some("192.168.1.108:47800".parse().unwrap())
+        );
+        assert_eq!(saved_lan_addr(Some("garbage")), None);
+        assert_eq!(saved_lan_addr(None), None);
+        std::fs::remove_dir_all(path.parent().unwrap()).unwrap();
+    }
 }

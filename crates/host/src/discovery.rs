@@ -2,6 +2,7 @@
 
 use std::collections::BTreeMap;
 use std::net::{IpAddr, SocketAddr};
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
 use anyhow::Result;
@@ -87,15 +88,22 @@ fn discover_blocking(timeout: Duration) -> Result<Vec<DiscoveredAgent>> {
 /// time an agent appears, changes or goes away. Stops when dropped.
 pub struct Browser {
     daemon: ServiceDaemon,
+    /// The records seen now, by service name.
+    found: Arc<Mutex<BTreeMap<String, DiscoveredAgent>>>,
 }
+
+/// How long a record doubted by [`Browser::verify`] has to be answered for.
+const VERIFY_TIMEOUT: Duration = Duration::from_secs(3);
 
 impl Browser {
     pub fn start(on_change: impl Fn(Vec<DiscoveredAgent>) + Send + 'static) -> Result<Self> {
         let daemon = ServiceDaemon::new()?;
         let rx = daemon.browse(MDNS_SERVICE_TYPE)?;
+        let found: Arc<Mutex<BTreeMap<String, DiscoveredAgent>>> = Arc::default();
+        let records = Arc::clone(&found);
         std::thread::Builder::new().name("mdns-browse".into()).spawn(move || {
-            let mut found: BTreeMap<String, DiscoveredAgent> = BTreeMap::new();
             while let Ok(event) = rx.recv() {
+                let mut found = records.lock().unwrap_or_else(PoisonError::into_inner);
                 let changed = match event {
                     ServiceEvent::ServiceResolved(info) => {
                         let agent = agent_from(&info);
@@ -106,11 +114,34 @@ impl Browser {
                     _ => false,
                 };
                 if changed {
-                    on_change(merged(&found));
+                    let list = merged(&found);
+                    drop(found);
+                    on_change(list);
                 }
             }
         })?;
-        Ok(Browser { daemon })
+        Ok(Browser { daemon, found })
+    }
+
+    /// An attempt to reach this agent got no answer: ask the network whether its record
+    /// still holds (RFC 6762 §10.4). A record nobody answers for is dropped, so a phone that
+    /// vanished without a goodbye (powered off, out of range) stops counting as seen, and
+    /// its return is a change again: an identical announcement of a record still cached
+    /// would be reported to nobody.
+    pub fn verify(&self, agent_id: &str) {
+        let names: Vec<String> = self
+            .found
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .iter()
+            .filter(|(_, a)| a.agent_id == agent_id)
+            .map(|(name, _)| name.clone())
+            .collect();
+        for name in names {
+            if let Err(e) = self.daemon.verify(name, VERIFY_TIMEOUT) {
+                tracing::debug!("verify the mDNS record of {agent_id}: {e}");
+            }
+        }
     }
 }
 

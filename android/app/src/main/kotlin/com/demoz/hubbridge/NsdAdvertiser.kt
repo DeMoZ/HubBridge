@@ -5,6 +5,21 @@ import android.net.nsd.NsdManager
 import android.net.nsd.NsdServiceInfo
 import android.util.Log
 
+/**
+ * Which Wi-Fi networks still need the announcement: not those that were up when it was
+ * made, until they have been lost once. No Android types: `AnnouncedNetworksTest`.
+ */
+class AnnouncedNetworks<T>(up: Collection<T>) {
+    private val covered = up.toMutableSet()
+
+    /** Android reports [network] as available. The report of a covered one is its first. */
+    fun needsAnnouncement(network: T): Boolean = !covered.remove(network)
+
+    fun lost(network: T) {
+        covered.remove(network)
+    }
+}
+
 /** Announces the agent as `_hubbridge._tcp` so `hubbridge discover` finds it. */
 class NsdAdvertiser(context: Context) {
     private val nsd = context.getSystemService(NsdManager::class.java)

@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Before Android 10 there is no theme that follows the system (values-v29). -->
+    <style name="AppTheme" parent="@android:style/Theme.DeviceDefault" />
+</resources>

@@ -1327,6 +1327,7 @@ name = "hubbridge-desktop"
 version = "0.2.0"
 dependencies = [
  "anyhow",
+ "hubbridge-agent",
  "hubbridge-host",
  "hubbridge-link",
  "hubbridge-proto",
