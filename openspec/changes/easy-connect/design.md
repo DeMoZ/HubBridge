@@ -58,6 +58,23 @@ group 1.
 | R10 | adb over Wi-Fi stops working after the window quits | An adb server started implicitly by HubBridge.app counts as part of the app for macOS Local Network checks. It loses the network when the app quits ("No route to host"). | **hypothesis** for HubBridge; measured by UniversalKM on this Mac and macOS (its change `fix-adb-server-local-network`); already in LIMITATIONS §5 (task 1.4) |
 | R11 | The phone isn't on mDNS after a boot even though the bridge runs | NSD is registered once. If the bridge starts before Wi-Fi is up (exactly the boot case), Android 12's registration may never be announced on the Wi-Fi network. | **hypothesis** (task 1.2 baseline, task 6.2 after the fix) |
 
+**Seen in the macOS system log during implementation (2026-11-30, read-only; tasks 1.1 and 1.4 are still
+open, since their steps were not run):**
+
+- **R8.** The kernel dropped the open 0.1.0 window's connections to port 47800 with `reason: NECP`, error 65,
+  with `LocalNetwork: found bundle id com.demoz.hubbridge`: 27 times in the first 4 minutes after it started
+  (2026-11-29 22:16), and about 6 a minute in the other samples up to 04:06. So macOS was denying that window
+  the local network all along. Whether the setting shows it as off, and what `dist/HubBridge.app` gets, is
+  still to be checked (1.1).
+- **R10.** The shared adb server (pid 71516, started 2026-11-29 22:40) has that window as its *responsible
+  process* (`responsibility_get_pid_responsible_for_pid`). It still reached the phone until
+  `scripts/build-macos.sh` re-created `dist/HubBridge.app` (same bundle id, new ad-hoc signature) at 03:57:26.
+  At 03:57:33 `nehelper` re-registered the changed bundle and rebuilt the Local Network rules for
+  `com.demoz.hubbridge`; from that second macOS dropped the server's packets too (`adb:71516`, NECP), and at
+  03:57:40 all its network transports ended ("No route to host" afterwards, while a shell reached the phone).
+  So an adb server started implicitly by HubBridge.app shares the app's Local Network decision (confirmed),
+  and building a new copy of the app on this Mac can take it away while everything is still running.
+
 ## What UniversalKM does, and what carries over
 
 UniversalKM (`/Users/roman/Git/UniversalKM`, v0.1.20) needs no phone app for keyboard and mouse. Over USB it is

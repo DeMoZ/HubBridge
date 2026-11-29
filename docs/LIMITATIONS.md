@@ -205,6 +205,11 @@ desktop, over the generic USB transfers (the phone runs no chip code). What that
   same way.
 - **macOS may ask for Local Network access again after an update**: an ad-hoc signed app has no
   stable signing identity. Not yet checked with a real update.
+- **An adb server that HubBridge.app started shares the app's Local Network decision** (measured on this
+  project's Mac, 2026-11-30, with a server started by 0.1.0): when a new copy of the app with the same bundle id
+  was built, macOS rebuilt its rules and dropped every network connection of that running server ("No route to
+  host" in adb, for every program that uses the shared server), while a shell still reached the phone. Versions
+  that start the server as its own process are meant to avoid this; not yet checked on a real server start.
 - **Screen mirroring needs the "Screen & System Audio Recording" permission** (System
   Settings → Privacy & Security). What to expect:
   - HubBridge asks macOS once per run, the first time you press Mirror; macOS shows its own
