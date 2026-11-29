@@ -1837,6 +1837,9 @@ impl App {
             // A mirror ends with its connection, and says so; it is not started again.
             self.tell_mirror(&ClientEvent::Disconnected(reason.clone()));
             *lock(&self.client) = None;
+            // Also what an automatic start read after the session was up: "running" from
+            // then would hide why the phone is gone now.
+            self.forget_bridge_states();
             self.stop_all_bridges(&format!("connection to the phone lost: {reason}"))
                 .await;
             self.update(|m| {
@@ -1845,6 +1848,7 @@ impl App {
                 m.conn.error = Some(reason);
                 m.devices.clear();
                 m.displays = DisplaysView::default();
+                self.show_checks(&mut m.adb.phones);
             });
             self.refresh_agents().await;
         }

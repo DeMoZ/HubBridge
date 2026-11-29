@@ -314,7 +314,7 @@ Rules for every task:
 
 ## 6. Stage 1 on the real phone
 
-- [ ] 6.1 Install the stage-1 debug build on the phone.
+- [x] 6.1 Install the stage-1 debug build on the phone.
   - Run `hubbridge phone-start --serial 192.168.1.108:5555` (non-automatic) and
     `hubbridge phone-status --serial 192.168.1.108:5555`.
   - Then run `adb -s 192.168.1.108:5555 shell am start -n com.demoz.hubbridge/.ControlActivity --ez on false`
@@ -326,6 +326,15 @@ Rules for every task:
       shows `permission=android.permission.DUMP` on both the activity and the provider.
   - If `am start` of the guarded activity is refused for shell on this phone, stop and switch to D4's fallback
     after asking Roman.
+  - Note (2026-11-30, SM-G970F, over `192.168.1.108:5555`): same signing certificate, `adb install -r`
+    succeeded. Before it: app 0.2.0 with the bridge running, `adb_wifi_enabled=1`, `service.adb.tcp.port=5555`,
+    `persist.adb.tcp.port` empty. After the install, with no saved choice: `on=false, running=false`.
+    `phone-start`: `running=true` within 1 s and `discover` found the phone. `--ez on false`: `on=false,
+    running=false`, no service record; an automatic start then left it off. A non-automatic start: running
+    again. A `content insert` on the provider is refused. `cmd package resolve-activity` shows
+    `permission=android.permission.DUMP` on `ControlActivity`. This phone's `dumpsys package` prints no
+    permission for either component, so the provider's guard is shown by the manifest of the installed APK
+    (same SHA-256 as the build checked with `aapt2`: `readPermission` DUMP).
 - [ ] 6.2 Reboot. **[Roman]** reboots the phone with the bridge on and unlocks it; the dev or packaged stage-1
   window is running.
   - Verify, with timestamps:
@@ -339,7 +348,7 @@ Rules for every task:
   - Verify: no bridge notification after the boot; the window shows `adv_bridge_off` (if adb has the phone) or
     `adv_phone_not_seen`, and does not turn the bridge on by itself.
   - **[Roman]** presses "Start on phone" in the window (or Turn on on the phone). Verify the window connects.
-- [ ] 6.4 Update and kill.
+- [x] 6.4 Update and kill.
   - Install the build again from the window's "Install app" (or `hubbridge install-apk`) while connected.
   - Then run `adb -s 192.168.1.108:5555 shell am kill com.demoz.hubbridge` (or `am crash`).
   - Verify:
@@ -347,6 +356,19 @@ Rules for every task:
       press on the phone;
     - after the kill the service comes back (sticky) or the window's automatic start brings it back within
       75 s, and the card shows `autoStarted` when that happened.
+  - Note (2026-11-30, SM-G970F, the stage-1 dev window with the real pairing, Wi-Fi session; times from the
+    drop or the end of the install):
+    - the window's "Install app" while connected: reconnected 2.2 s after the drop, toast `installedRunning`;
+    - `adb install -r` alone (only `MY_PACKAGE_REPLACED` can start it): bridge running 3.8 s after the
+      install finished, window connected by 2.2 s;
+    - `am crash`: connected again 2.5 s later (sticky restart; no automatic start was involved);
+    - `am force-stop` (no sticky restart): the window's automatic start, connected 7.2 s and 8.3 s later
+      (two runs), the card showing `autoStarted`.
+    No run asked for pairing, and nothing was pressed on the phone. Also seen (not a substitute for 6.3,
+    which uses the notification's Stop and a reboot): after `--ez on false` the window said `bridge_off`, the
+    bridge stayed off for 65 s while the window kept looking, and "Start on phone" connected. The first run
+    showed `phone_not_seen` for 5 s there, because a bridge state read by the automatic start outlived the
+    session; fixed (states are dropped when a session ends) and checked in a second run.
 - [ ] 6.5 Wi-Fi blink and Local Network.
   - **[Roman]** turns the phone's Wi-Fi off for 20 s and on again during a Wi-Fi session. Verify the window
     reconnects without "needs pairing".
