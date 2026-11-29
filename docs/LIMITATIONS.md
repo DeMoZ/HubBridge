@@ -43,6 +43,13 @@ Limits and gotchas:
   notification (Android 14+ requires a type and a prerequisite permission; we hold
   `CHANGE_WIFI_STATE`). OEM battery managers (Xiaomi, Huawei, Samsung, Oppo) may still kill
   it: ask the user to exempt the app from battery optimization.
+- **The bridge starts by itself only after the first unlock** that follows a boot: its keys are in
+  credential-encrypted storage. It also starts after an app update and after Android ends its process,
+  as long as the user left it on. **Measured on the SM-G970F (Android 12), 2026-11-30:** running again
+  3.8 s after `adb install -r`, and back after `am crash` (sticky restart) with the window connected
+  2.5 s later. `am force-stop` (what a battery manager's "force stop" does) ends the sticky restart too:
+  only a start from a computer over adb or by the user brings it back (the window did so, connected
+  7 to 8 s later). The start after a reboot is not measured yet.
 - **Wi-Fi power save:** `WIFI_MODE_FULL_LOW_LATENCY` helps only while the app is in the
   foreground with the screen on; with the screen off expect RTT spikes of 50–300 ms. For
   steady latency keep the screen on (or use Ethernet).
@@ -90,6 +97,13 @@ Limits and gotchas:
   (effective polling 100–250 Hz instead of 1000 Hz), MCU programmers, most vendor-specific
   bulk devices. Slow: mass storage (works, well below USB speed). Poor: isochronous
   audio/video over USB/IP — use class-level streaming (encode on the phone) instead.
+- **ADB over Wi-Fi (`adb tcpip 5555`) does not survive a reboot of the phone** (SM-G970F, 2026-11-30:
+  `service.adb.tcp.port=5555` while `persist.adb.tcp.port` is empty): turn it on again over the cable.
+  Whether wireless debugging stays on across a reboot of this phone is not measured yet. The bridge's own
+  start after a boot does not need adb; adb is only the computer's second way to start it.
+- A phone that is switched off sends no mDNS goodbye. The window re-verifies the record after an attempt
+  that got no answer, so it stops counting as "on the network" within seconds (checked with the
+  simulator, 2026-11-30).
 - **mDNS is blocked** on many guest, hotel and corporate networks; "client isolation" blocks
   all phone ↔ PC traffic. Fallbacks: type the IP; use the phone's hotspot; use Ethernet.
 - Everything on the LAN is untrusted: pairing uses SPAKE2 and every session is encrypted and
