@@ -104,7 +104,17 @@ Java `UsbDeviceConnection` API does not offer at all, without a JNI hop per pack
 - Key store `host.json` in the user config dir, owner-only permissions (Keychain /
   Credential Manager in step 4).
 - Step 1 front end is the `hubbridge` CLI (`discover`, `pair`, `info`, `devices`, `grant`,
-  `ping`, `watch`, `adb`, `agents`, `forget`, `usb`, `serial`, `displays`, `mirror`).
+  `ping`, `watch`, `adb`, `install-apk`, `phone-start`, `phone-status`, `agents`, `forget`, `usb`, `serial`,
+  `displays`, `mirror`).
+- Control of the phone app over adb (`adb.rs`): `bridge_state` (the status provider, else
+  `dumpsys` for an older app), `start_bridge` (grants the background permissions again, then opens
+  `ControlActivity`; an older app has none and is only opened) and `allow_background`. An install
+  ends with a non-automatic `start_bridge`.
+- Addresses: a loopback address (an `adb forward` port) is never saved as a phone's last address,
+  and one saved by an older version is ignored. A failed attempt has a typed kind (`error_kind`:
+  refused, timed out, no route, empty forward, closed after the hello, not paired, unknown phone,
+  versions, not found), which the window's pairing rule and advice are built on. `lan.rs` tells
+  whether an address is on the local network.
 - `mirror/`: the screen mirror. `fit` (stream size), `pace` (at most two frames unacknowledged,
   latest picture wins, keyframe rules), `stats`, `annexb`, `session` (the second connection),
   frame sources (`macos/`: ScreenCaptureKit + VideoToolbox; `test_pattern`: a built-in clip;

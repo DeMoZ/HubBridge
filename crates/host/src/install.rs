@@ -11,7 +11,7 @@ use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result, bail};
 
-use crate::adb::{self, AdbDevice};
+use crate::adb::{self, AdbDevice, BridgeState, StartOutcome};
 
 pub const APP_PACKAGE: &str = "com.demoz.hubbridge";
 pub const APP_ACTIVITY: &str = "com.demoz.hubbridge/.MainActivity";
@@ -102,14 +102,17 @@ pub struct InstallReport {
     pub version: Option<String>,
     /// The old app had to be removed first (different signing key): its pairings are gone.
     pub reinstalled: bool,
+    /// The app's screen was opened (an app too old to be started over adb).
     pub launched: bool,
+    /// The bridge runs on the phone.
+    pub bridge_started: bool,
 }
 
 #[derive(Debug, Clone, Default)]
 pub struct InstallOptions {
     pub serial: Option<String>,
     pub apk: Option<PathBuf>,
-    /// Open the app after installing.
+    /// Start the bridge after installing (an older app is only opened).
     pub launch: bool,
     /// If the installed app is signed with another key, uninstall it and install again
     /// (this deletes its data: paired computers, agent id).
@@ -190,7 +193,7 @@ async fn adb_install(serial: &str, apk: &Path) -> Result<()> {
     }
 }
 
-/// Install (or update) the app on the phone and optionally open it.
+/// Install (or update) the app on the phone and, unless told not to, start its bridge.
 pub async fn install(opts: &InstallOptions) -> Result<InstallReport> {
     let device = adb::pick(opts.serial.as_deref()).await?;
     let apk = find_apk(opts.apk.as_deref())?;
@@ -224,36 +227,23 @@ async fn finish(
     reinstalled: bool,
 ) -> Result<InstallReport> {
     let version = installed_version(&device.serial).await;
-    // Keep the bridge service out of Doze / app standby (works over adb without root;
-    // OEM battery managers may still need the user's tap).
-    let _ = adb::adb(
-        Some(&device.serial),
-        &[
-            "shell",
-            "dumpsys",
-            "deviceidle",
-            "whitelist",
-            &format!("+{APP_PACKAGE}"),
-        ],
-    )
-    .await;
-    let _ = adb::adb(
-        Some(&device.serial),
-        &[
-            "shell",
-            "cmd",
-            "appops",
-            "set",
-            APP_PACKAGE,
-            "RUN_ANY_IN_BACKGROUND",
-            "allow",
-        ],
-    )
-    .await;
-    let launched = opts.launch
-        && adb::adb(Some(&device.serial), &["shell", "am", "start", "-n", APP_ACTIVITY])
-            .await
-            .is_ok();
+    adb::allow_background(&device.serial).await;
+    let mut bridge_started = false;
+    let mut launched = false;
+    if opts.launch {
+        // Asked for by the user, so it turns the bridge on even if it was off.
+        match adb::start_bridge(&device.serial, false, None).await {
+            Ok(StartOutcome::Sent) => bridge_started = comes_up(&device.serial).await,
+            outcome => {
+                if let Err(e) = outcome {
+                    tracing::warn!("start the bridge after the install: {e:#}");
+                }
+                launched = adb::adb(Some(&device.serial), &["shell", "am", "start", "-n", APP_ACTIVITY])
+                    .await
+                    .is_ok();
+            }
+        }
+    }
     Ok(InstallReport {
         device,
         apk,
@@ -261,7 +251,19 @@ async fn finish(
         version,
         reinstalled,
         launched,
+        bridge_started,
     })
+}
+
+/// Whether the bridge is up shortly after it was asked to start.
+async fn comes_up(serial: &str) -> bool {
+    for _ in 0..10 {
+        if adb::bridge_state(serial).await == BridgeState::Running {
+            return true;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+    }
+    false
 }
 
 #[cfg(test)]

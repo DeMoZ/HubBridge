@@ -119,7 +119,7 @@ Rules for every task:
 
 ## 3. Host library: addresses, connect errors, adb control, install (stage 1)
 
-- [ ] 3.1 Stop saving loopback addresses (D5, R4).
+- [x] 3.1 Stop saving loopback addresses (D5, R4).
   - `Client::open` saves `last_addr` only when `!addr.ip().is_loopback()`. Update the comment.
   - `hubbridge_host::resolve` skips a loopback `last_addr`, and `hubbridge agents` prints "-" for one.
   - Verify:
@@ -128,7 +128,7 @@ Rules for every task:
     - an e2e test against the in-process agent: after a connect via `127.0.0.1:<port>`, the store's `last_addr`
       stays unset;
     - `cargo test -p hubbridge-host` passes.
-- [ ] 3.2 Typed connect error (D6).
+- [x] 3.2 Typed connect error (D6).
   - In `client.rs`, `tcp()` returns `ConnectError { attempts: Vec<(SocketAddr, io::ErrorKind, Option<i32>)> }`,
     and the handshake errors keep their `LinkError`.
   - Add a pub `fn error_kind(&anyhow::Error) -> ConnectErrorKind` (`Refused`, `TimedOut`,
@@ -140,11 +140,11 @@ Rules for every task:
   - Keep the user-facing message of `{e:#}` unchanged.
   - Verify: unit tests build each error and check its kind, and the 1.3 test now asserts
     `ClosedAfterHello`.
-- [ ] 3.3 Add a pure `is_local_lan(ip, local_ifaces) -> bool` (RFC 1918, link-local, or the same subnet as an
+- [x] 3.3 Add a pure `is_local_lan(ip, local_ifaces) -> bool` (RFC 1918, link-local, or the same subnet as an
   interface, read with `getifaddrs` behind `cfg(unix)`, and on Windows from the adapter list or just RFC 1918 +
   link-local).
   - Verify: unit tests for 192.168.1.108, 10.0.0.5, 172.16.0.1, 169.254.1.1, 8.8.8.8 and 127.0.0.1.
-- [ ] 3.4 adb control helpers in `adb.rs` (D4, D7). Each runs with a 5–10 s timeout.
+- [x] 3.4 adb control helpers in `adb.rs` (D4, D7). Each runs with a 5–10 s timeout.
   - `allow_background(serial)`, moved from `install::finish`: `deviceidle whitelist +pkg` and `cmd appops set
     … RUN_ANY_IN_BACKGROUND allow`.
   - `bridge_state(serial) -> BridgeState { Running, Off, Stopped(String), Unknown }`: `content query`, parsed by
@@ -163,14 +163,14 @@ Rules for every task:
     - `am` output "Starting: Intent { … }";
     - "Error type 3 … does not exist";
     - a "Permission Denial" line.
-- [ ] 3.5 Install ends with the bridge running (D8).
+- [x] 3.5 Install ends with the bridge running (D8).
   - `install::finish` calls `allow_background`, then, when `launch` is set, `start_bridge(serial, false, None)`.
     On `NoControlActivity` it opens `MainActivity` as before.
   - `InstallReport` gains `bridge_started: bool`, and `hubbridge install-apk` prints "bridge started" or "open
     the app and turn it on".
   - Verify: `cargo test -p hubbridge-host` passes, `cargo clippy -p hubbridge-host --all-targets -- -D warnings`
     is clean, and the CLI help text mentions that the bridge is started.
-- [ ] 3.6 Add the CLI command `hubbridge phone-start [--serial S] [--auto] [--adb-only]` and
+- [x] 3.6 Add the CLI command `hubbridge phone-start [--serial S] [--auto] [--adb-only]` and
   `hubbridge phone-status [--serial S]`, on top of 3.4, for checks and scripts.
   - Verify: `cargo run -p hubbridge-host -- phone-status --help` lists the options. The commands are listed in
     `docs/ARCHITECTURE.md` §2's CLI list.

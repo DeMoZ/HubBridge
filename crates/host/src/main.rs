@@ -6,11 +6,12 @@ use std::time::Duration;
 
 use anyhow::{Result, bail};
 use clap::{Args, Parser, Subcommand, ValueEnum};
+use hubbridge_host::adb::{BridgeState, StartOutcome};
 use hubbridge_host::mirror::{self, FrameSource, MirrorOptions, synthetic::SyntheticSource, test_pattern::TestPattern};
 use hubbridge_host::serial::bench::{self, EchoOptions, RequestOptions};
 use hubbridge_host::serial::bridge::{BridgeOptions, SerialBridge};
 use hubbridge_host::serial::{Flow, Line, Parity, PortOptions, SerialConfig, SerialPort, StopBits, tcp};
-use hubbridge_host::{Client, ClientEvent, Store, discovery, format, resolve};
+use hubbridge_host::{Client, ClientEvent, Store, discovery, format, resolve, saved_lan_addr};
 use hubbridge_proto::Message;
 
 #[derive(Parser)]
@@ -34,7 +35,8 @@ enum Cmd {
     },
     /// Pair with an agent using the PIN it shows (Pair button in the app).
     Pair {
-        /// `adb`, `adb:<serial>`, `<ip>[:port]`, or an agent name / id.
+        /// `adb`, `adb:<serial>`, `<ip>[:port]`, or an agent name / id (a name or id never
+        /// resolves to a saved loopback address: give 127.0.0.1:<port> itself).
         target: String,
         /// 6-digit PIN; asked for if not given.
         #[arg(long)]
@@ -71,7 +73,8 @@ enum Cmd {
         #[arg(long)]
         serial: Option<String>,
     },
-    /// Install or update the HubBridge app on a phone connected by USB (adb), then open it.
+    /// Install or update the HubBridge app on a phone connected by USB (adb), then start its
+    /// bridge.
     InstallApk {
         /// adb serial; needed only when several phones are connected.
         #[arg(long)]
@@ -79,12 +82,30 @@ enum Cmd {
         /// APK to install (default: bundled HubBridge.apk, or the APK built in this checkout).
         #[arg(long)]
         apk: Option<std::path::PathBuf>,
-        /// Do not open the app after installing.
+        /// Do not start the bridge (or open the app) after installing.
         #[arg(long)]
         no_launch: bool,
         /// If the installed app has another signing key, uninstall it first (forgets its pairings).
         #[arg(long)]
         replace_incompatible: bool,
+    },
+    /// Turn the phone app's bridge on over adb.
+    PhoneStart {
+        /// adb serial; needed only when several phones are connected.
+        #[arg(long)]
+        serial: Option<String>,
+        /// Send an automatic start: the phone ignores it when the bridge was turned off there.
+        #[arg(long)]
+        auto: bool,
+        /// Switch the phone to "ADB only" (without it the phone keeps its saved mode).
+        #[arg(long)]
+        adb_only: bool,
+    },
+    /// Ask over adb whether the phone app's bridge runs.
+    PhoneStatus {
+        /// adb serial; needed only when several phones are connected.
+        #[arg(long)]
+        serial: Option<String>,
     },
     /// Talk to a USB device on the phone (open, control and bulk transfers).
     Usb {
@@ -793,8 +814,41 @@ async fn run(cli: Cli) -> Result<()> {
             if r.reinstalled {
                 println!("The old app was removed first: pair this computer again.");
             }
-            if r.launched {
-                println!("Opened on the phone: tap Start, then Pair a new computer.");
+            if !no_launch {
+                if r.bridge_started {
+                    println!(
+                        "The bridge started. If this computer is not paired yet: Pair a new computer on the phone."
+                    );
+                } else {
+                    println!("The bridge did not start on the phone: open the app and turn it on.");
+                }
+            }
+        }
+        Cmd::PhoneStart { serial, auto, adb_only } => {
+            let serial = hubbridge_host::adb::pick(serial.as_deref()).await?.serial;
+            let lan = adb_only.then_some(false);
+            match hubbridge_host::adb::start_bridge(&serial, auto, lan).await? {
+                StartOutcome::Sent => println!("Start sent; `hubbridge phone-status` shows the result."),
+                StartOutcome::NoControlActivity => {
+                    bail!("the phone app is too old to be started over adb: open it on the phone, or run install-apk")
+                }
+            }
+        }
+        Cmd::PhoneStatus { serial } => {
+            let serial = hubbridge_host::adb::pick(serial.as_deref()).await?.serial;
+            match hubbridge_host::adb::status_row(&serial).await {
+                Some(r) => println!(
+                    "on={}, lan={}, running={}, port={}, error={}",
+                    r.on, r.lan, r.running, r.port, r.error
+                ),
+                None => println!(
+                    "{}",
+                    match hubbridge_host::adb::bridge_state(&serial).await {
+                        BridgeState::Running => "running (the app is too old to tell more)",
+                        BridgeState::Stopped(_) => "not running (the app is too old to tell more, or not installed)",
+                        BridgeState::Off | BridgeState::Unknown => "unknown: adb could not ask the phone",
+                    }
+                ),
             }
         }
         Cmd::Usb { cmd } => usb(cmd, &mut store).await?,
@@ -814,7 +868,7 @@ async fn run(cli: Cli) -> Result<()> {
                     "{}  id {}  last address {}",
                     a.name,
                     short(id),
-                    a.last_addr.as_deref().unwrap_or("-")
+                    saved_lan_addr(a.last_addr.as_deref()).map_or_else(|| "-".to_string(), |a| a.to_string())
                 );
             }
         }

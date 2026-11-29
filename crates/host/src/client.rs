@@ -1,6 +1,8 @@
 //! Connection to one agent: handshake, request/response, events, RTT.
 
 use std::collections::HashMap;
+use std::fmt;
+use std::io;
 use std::net::SocketAddr;
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Arc, Mutex};
@@ -9,7 +11,8 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use anyhow::{Result, anyhow, bail};
 use hubbridge_link::{ClientAuth, LinkError, SecureReceiver, SecureSender, client_handshake};
 use hubbridge_proto::{
-    self as proto, AgentInfo, DisplayList, ErrorCode, Frame, MAX_MESSAGE_LEN, Message, Setup, UsbDeviceInfo, UsbStatus,
+    self as proto, AgentInfo, DisplayList, ErrorCode, Frame, HelloError, MAX_MESSAGE_LEN, Message, Setup,
+    UsbDeviceInfo, UsbStatus,
 };
 use tokio::io::{AsyncRead, AsyncWrite, BufReader};
 use tokio::net::TcpStream;
@@ -118,6 +121,131 @@ pub struct AgentError {
     pub message: String,
 }
 
+/// No address accepted a TCP connection: what each one answered.
+#[derive(Debug)]
+pub struct ConnectError {
+    /// The address, the error's kind and the OS error code (a timeout of our own has none).
+    pub attempts: Vec<(SocketAddr, io::ErrorKind, Option<i32>)>,
+}
+
+impl fmt::Display for ConnectError {
+    /// The last attempt, as one line.
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self.attempts.last() {
+            None => f.write_str("no address to connect to"),
+            Some(&(addr, _, Some(code))) => {
+                write!(f, "connect to {addr}: {}", io::Error::from_raw_os_error(code))
+            }
+            Some(&(addr, io::ErrorKind::TimedOut, None)) => write!(f, "connect to {addr}: timed out"),
+            Some(&(addr, kind, None)) => write!(f, "connect to {addr}: {}", io::Error::from(kind)),
+        }
+    }
+}
+
+impl std::error::Error for ConnectError {}
+
+/// The connection ended before the agent answered our hello.
+#[derive(Debug, thiserror::Error)]
+#[error("{addr} closed the connection: is the HubBridge agent running?")]
+pub struct ClosedBeforeHello {
+    pub addr: SocketAddr,
+}
+
+/// The TCP connection stood, but the handshake did not finish in time.
+#[derive(Debug, thiserror::Error)]
+#[error("handshake with {addr}: timed out")]
+pub struct HandshakeTimeout {
+    pub addr: SocketAddr,
+}
+
+/// Why an attempt to open a session failed, as far as the next step depends on it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ConnectErrorKind {
+    /// Something answered and refused: nothing listens on the port.
+    Refused,
+    TimedOut,
+    /// The system has no way to this address. On macOS also how a denied Local Network
+    /// permission looks.
+    NoRoute(SocketAddr),
+    /// An `adb forward` (a loopback address) closed at once: nothing listens on the phone.
+    ForwardEmpty,
+    /// The agent closed after the hellos. It does that for a key it does not accept, and a
+    /// connection that drops at that moment looks the same.
+    ClosedAfterHello,
+    /// The agent says it does not know this computer.
+    NotPaired,
+    /// The agent that answered has an id there is no key for.
+    UnknownAgent(String),
+    /// Another phone answered than the one that was meant.
+    OtherPhone,
+    /// The two sides speak different protocol versions.
+    Version {
+        phone_older: bool,
+    },
+    /// There was no address to try.
+    NotFound,
+    Other,
+}
+
+/// The kind of an error of [`Client::connect`], [`Client::pair`] or [`crate::resolve`].
+pub fn error_kind(e: &anyhow::Error) -> ConnectErrorKind {
+    use ConnectErrorKind as Kind;
+    if let Some(connect) = e.downcast_ref::<ConnectError>() {
+        return tcp_error_kind(&connect.attempts);
+    }
+    if let Some(closed) = e.downcast_ref::<ClosedBeforeHello>() {
+        return if closed.addr.ip().is_loopback() {
+            Kind::ForwardEmpty
+        } else {
+            Kind::Other
+        };
+    }
+    if e.downcast_ref::<HandshakeTimeout>().is_some() {
+        return Kind::TimedOut;
+    }
+    if e.downcast_ref::<crate::NotFound>().is_some() {
+        return Kind::NotFound;
+    }
+    match e.downcast_ref::<LinkError>() {
+        Some(LinkError::AuthFailed) => Kind::ClosedAfterHello,
+        Some(LinkError::UnknownAgent(id)) => Kind::UnknownAgent(id.clone()),
+        Some(LinkError::Version { ours, theirs }) => Kind::Version {
+            phone_older: theirs < ours,
+        },
+        Some(LinkError::Rejected { code, .. }) => match code {
+            HelloError::NotPaired => Kind::NotPaired,
+            HelloError::VersionMismatch => Kind::Version { phone_older: true },
+            _ => Kind::Other,
+        },
+        _ => Kind::Other,
+    }
+}
+
+/// One kind for several addresses. A refusal proves the network reaches the phone, so it
+/// counts before a "no route" of another address; otherwise the last answer stands.
+fn tcp_error_kind(attempts: &[(SocketAddr, io::ErrorKind, Option<i32>)]) -> ConnectErrorKind {
+    /// `ENETUNREACH` and `EHOSTUNREACH` of macOS.
+    const NO_ROUTE_CODES: [i32; 2] = [51, 65];
+    let no_route = |(_, kind, code): &&(SocketAddr, io::ErrorKind, Option<i32>)| {
+        matches!(kind, io::ErrorKind::HostUnreachable | io::ErrorKind::NetworkUnreachable)
+            || code.is_some_and(|c| NO_ROUTE_CODES.contains(&c))
+    };
+    if attempts.iter().any(|a| a.1 == io::ErrorKind::ConnectionRefused) {
+        return ConnectErrorKind::Refused;
+    }
+    // An IPv4 address says more: there is often no IPv6 route at all.
+    let mut unreachable = attempts.iter().filter(no_route);
+    if let Some(first) = unreachable.next() {
+        let v4 = attempts.iter().filter(no_route).find(|a| a.0.is_ipv4());
+        return ConnectErrorKind::NoRoute(v4.unwrap_or(first).0);
+    }
+    match attempts.last() {
+        None => ConnectErrorKind::NotFound,
+        Some((_, io::ErrorKind::TimedOut, _)) => ConnectErrorKind::TimedOut,
+        Some(_) => ConnectErrorKind::Other,
+    }
+}
+
 /// A sent request waiting for its response.
 pub struct Pending {
     req: u32,
@@ -184,15 +312,15 @@ impl Client {
     /// First address that accepts a TCP connection. Handshake errors are not retried
     /// on other addresses: they mean the agent answered.
     async fn tcp(addrs: &[SocketAddr]) -> Result<(TcpStream, SocketAddr)> {
-        let mut last = anyhow!("no address to connect to");
+        let mut attempts = Vec::new();
         for &addr in addrs {
             match tokio::time::timeout(CONNECT_TIMEOUT, TcpStream::connect(addr)).await {
                 Ok(Ok(s)) => return Ok((s, addr)),
-                Ok(Err(e)) => last = anyhow::Error::new(e).context(format!("connect to {addr}")),
-                Err(_) => last = anyhow!("connect to {addr}: timed out"),
+                Ok(Err(e)) => attempts.push((addr, e.kind(), e.raw_os_error())),
+                Err(_) => attempts.push((addr, io::ErrorKind::TimedOut, None)),
             }
         }
-        Err(last)
+        Err(ConnectError { attempts }.into())
     }
 
     async fn open(addrs: &[SocketAddr], store: &mut Store, auth: ClientAuth) -> Result<Client> {
@@ -205,10 +333,11 @@ impl Client {
             client_handshake(BufReader::new(r), w, &store.data.host_id, &store.data.host_name, auth),
         )
         .await
-        .map_err(|_| anyhow!("handshake with {addr}: timed out"))?
+        .map_err(|_| anyhow::Error::new(HandshakeTimeout { addr }))?
         .map_err(|e| match e {
             // A non-HubBridge service (or nothing behind an adb forward) usually just closes.
-            LinkError::Closed if !pairing => anyhow!("{addr} closed the connection: is the HubBridge agent running?"),
+            // The hellos are the only reads before `AuthFailed`, so this is before them.
+            LinkError::Closed if !pairing => anyhow::Error::new(ClosedBeforeHello { addr }),
             e => anyhow::Error::new(e),
         })?;
 
@@ -226,9 +355,11 @@ impl Client {
         }
         if let Some(a) = store.data.agents.get_mut(&session.agent_id) {
             a.name = session.agent_name.trim().to_string();
-            // Also loopback (simulator, adb forward): mDNS addresses are still tried first,
-            // and a stale forward port just fails over to them.
-            a.last_addr = Some(addr.to_string());
+            // A loopback address is an `adb forward` port (or a local simulator): it is not
+            // the phone's address and means nothing once the forward is gone.
+            if !addr.ip().is_loopback() {
+                a.last_addr = Some(addr.to_string());
+            }
         }
         store.save()?;
 
@@ -659,7 +790,6 @@ impl PendingTransfer {
 #[cfg(test)]
 mod tests {
     use std::future::Future;
-    use std::io;
     use std::pin::Pin;
     use std::sync::atomic::AtomicBool;
     use std::task::{Context, Poll, Waker};
@@ -715,6 +845,119 @@ mod tests {
         fn poll_shutdown(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
             Pin::new(&mut self.inner).poll_shutdown(cx)
         }
+    }
+
+    fn tcp_failure(attempts: &[(&str, io::ErrorKind, Option<i32>)]) -> anyhow::Error {
+        ConnectError {
+            attempts: attempts.iter().map(|&(a, k, c)| (a.parse().unwrap(), k, c)).collect(),
+        }
+        .into()
+    }
+
+    #[test]
+    fn kinds_of_tcp_failures() {
+        use io::ErrorKind as Io;
+        let lan: SocketAddr = "192.168.1.108:47800".parse().unwrap();
+        let kind = |a: &[(&str, io::ErrorKind, Option<i32>)]| error_kind(&tcp_failure(a));
+
+        assert_eq!(
+            kind(&[("192.168.1.108:47800", Io::ConnectionRefused, None)]),
+            ConnectErrorKind::Refused
+        );
+        assert_eq!(
+            kind(&[("192.168.1.108:47800", Io::TimedOut, None)]),
+            ConnectErrorKind::TimedOut
+        );
+        for (io_kind, code) in [
+            (Io::Other, Some(65)),
+            (Io::Other, Some(51)),
+            (Io::HostUnreachable, None),
+        ] {
+            assert_eq!(
+                kind(&[("192.168.1.108:47800", io_kind, code)]),
+                ConnectErrorKind::NoRoute(lan)
+            );
+        }
+        // The IPv4 address names the route problem, wherever it stands in the list.
+        assert_eq!(
+            kind(&[
+                ("[fe80::1]:47800", Io::HostUnreachable, None),
+                ("192.168.1.108:47800", Io::HostUnreachable, None),
+                ("10.0.0.5:47800", Io::TimedOut, None),
+            ]),
+            ConnectErrorKind::NoRoute(lan)
+        );
+        // Something answered, so the network is not blocked.
+        assert_eq!(
+            kind(&[
+                ("[fe80::1]:47800", Io::HostUnreachable, None),
+                ("192.168.1.108:47800", Io::ConnectionRefused, None),
+            ]),
+            ConnectErrorKind::Refused
+        );
+        assert_eq!(kind(&[]), ConnectErrorKind::NotFound);
+        assert_eq!(
+            kind(&[("192.168.1.108:47800", Io::PermissionDenied, None)]),
+            ConnectErrorKind::Other
+        );
+    }
+
+    #[test]
+    fn a_tcp_failure_reads_as_its_last_attempt() {
+        let e = tcp_failure(&[("10.0.0.5:47800", io::ErrorKind::TimedOut, None)]);
+        assert_eq!(format!("{e:#}"), "connect to 10.0.0.5:47800: timed out");
+        let e = tcp_failure(&[
+            ("10.0.0.5:47800", io::ErrorKind::TimedOut, None),
+            ("192.168.1.108:47800", io::ErrorKind::ConnectionRefused, Some(61)),
+        ]);
+        let os = io::Error::from_raw_os_error(61);
+        assert_eq!(format!("{e:#}"), format!("connect to 192.168.1.108:47800: {os}"));
+        assert_eq!(format!("{:#}", tcp_failure(&[])), "no address to connect to");
+    }
+
+    #[test]
+    fn kinds_of_handshake_failures() {
+        let kind = |e: anyhow::Error| error_kind(&e);
+        let loopback: SocketAddr = "127.0.0.1:53647".parse().unwrap();
+        let lan: SocketAddr = "192.168.1.108:47800".parse().unwrap();
+
+        let closed = anyhow::Error::new(ClosedBeforeHello { addr: loopback });
+        assert_eq!(
+            format!("{closed:#}"),
+            "127.0.0.1:53647 closed the connection: is the HubBridge agent running?"
+        );
+        assert_eq!(kind(closed), ConnectErrorKind::ForwardEmpty);
+        assert_eq!(kind(ClosedBeforeHello { addr: lan }.into()), ConnectErrorKind::Other);
+        assert_eq!(kind(HandshakeTimeout { addr: lan }.into()), ConnectErrorKind::TimedOut);
+        assert_eq!(kind(LinkError::AuthFailed.into()), ConnectErrorKind::ClosedAfterHello);
+        assert_eq!(
+            kind(LinkError::UnknownAgent("abc".into()).into()),
+            ConnectErrorKind::UnknownAgent("abc".into())
+        );
+        assert_eq!(
+            kind(LinkError::Version { ours: 2, theirs: 1 }.into()),
+            ConnectErrorKind::Version { phone_older: true }
+        );
+        assert_eq!(
+            kind(LinkError::Version { ours: 1, theirs: 2 }.into()),
+            ConnectErrorKind::Version { phone_older: false }
+        );
+        let rejected = |code| {
+            kind(
+                LinkError::Rejected {
+                    code,
+                    message: String::new(),
+                }
+                .into(),
+            )
+        };
+        assert_eq!(rejected(HelloError::NotPaired), ConnectErrorKind::NotPaired);
+        assert_eq!(rejected(HelloError::Busy), ConnectErrorKind::Other);
+        assert_eq!(
+            kind(crate::NotFound("nowhere".into()).into()),
+            ConnectErrorKind::NotFound
+        );
+        assert_eq!(kind(anyhow!("anything else")), ConnectErrorKind::Other);
     }
 
     enum AgentCmd {

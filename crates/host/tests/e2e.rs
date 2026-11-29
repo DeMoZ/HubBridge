@@ -9,7 +9,7 @@ use std::time::Duration;
 
 use hubbridge_agent::{Agent, AgentCallbacks, AgentConfig, PAIRING_MAX_ATTEMPTS};
 use hubbridge_host::store::PairedAgent;
-use hubbridge_host::{Client, ClientEvent, Store};
+use hubbridge_host::{Client, ClientEvent, ConnectErrorKind, Store, error_kind};
 use hubbridge_link::{LinkError, Secret};
 use hubbridge_proto::{Message, fixtures};
 
@@ -79,6 +79,21 @@ async fn resume_closed_after_hello() {
 
     let err = Client::connect(&[addr], &mut store).await.err().unwrap();
     assert!(matches!(err.downcast_ref(), Some(LinkError::AuthFailed)), "{err:#}");
+    // The window must not take one such close for a lost pairing.
+    assert_eq!(error_kind(&err), ConnectErrorKind::ClosedAfterHello);
+}
+
+#[tokio::test]
+async fn a_loopback_address_is_not_saved_as_the_phones_address() {
+    let (agent, addr, _calls) = start_agent().await;
+    assert!(addr.ip().is_loopback());
+    let mut store = Store::load(&temp_dir("host").join("host.json")).unwrap();
+    let pin = agent.start_pairing();
+    Client::pair(&[addr], &mut store, &pin).await.unwrap().close().await;
+    Client::connect(&[addr], &mut store).await.unwrap().close().await;
+
+    let saved = Store::load(store.path()).unwrap();
+    assert_eq!(saved.data.agents[&agent.agent_id()].last_addr, None);
 }
 
 #[tokio::test]

@@ -16,6 +16,8 @@ use anyhow::{Context, Result, bail};
 use serde::Serialize;
 use tokio::process::Command;
 
+use crate::install::APP_PACKAGE;
+
 /// Port adbd listens on after `adb tcpip`.
 pub const TCPIP_PORT: u16 = 5555;
 /// Default time limit of one adb command.
@@ -86,8 +88,14 @@ pub fn install_hint() -> &'static str {
     }
 }
 
-/// Run adb with a time limit; on failure the error carries adb's stderr (or stdout).
-pub async fn adb_with_timeout(serial: Option<&str>, args: &[&str], limit: Duration) -> Result<String> {
+/// What an adb command printed, and how it ended.
+struct Output {
+    success: bool,
+    stdout: String,
+    stderr: String,
+}
+
+async fn run(serial: Option<&str>, args: &[&str], limit: Duration) -> Result<Output> {
     let Some(exe) = find_adb() else {
         bail!("adb not found: {}", install_hint())
     };
@@ -105,17 +113,25 @@ pub async fn adb_with_timeout(serial: Option<&str>, args: &[&str], limit: Durati
         .await
         .map_err(|_| anyhow::anyhow!("adb {}: timed out after {} s", args.join(" "), limit.as_secs()))?
         .context("run adb")?;
-    let stdout = String::from_utf8_lossy(&out.stdout).into_owned();
-    if !out.status.success() {
-        let stderr = String::from_utf8_lossy(&out.stderr);
-        let msg = if stderr.trim().is_empty() {
-            stdout.trim()
+    Ok(Output {
+        success: out.status.success(),
+        stdout: String::from_utf8_lossy(&out.stdout).into_owned(),
+        stderr: String::from_utf8_lossy(&out.stderr).into_owned(),
+    })
+}
+
+/// Run adb with a time limit; on failure the error carries adb's stderr (or stdout).
+pub async fn adb_with_timeout(serial: Option<&str>, args: &[&str], limit: Duration) -> Result<String> {
+    let out = run(serial, args, limit).await?;
+    if !out.success {
+        let msg = if out.stderr.trim().is_empty() {
+            out.stdout.trim()
         } else {
-            stderr.trim()
+            out.stderr.trim()
         };
         bail!("adb {}: {msg}", args.join(" "));
     }
-    Ok(stdout)
+    Ok(out.stdout)
 }
 
 /// Run adb with [`DEFAULT_TIMEOUT`].
@@ -349,9 +365,258 @@ pub async fn mdns_connect_services() -> Vec<(String, String)> {
         .unwrap_or_default()
 }
 
+// ---------------------------------------------------------------------------------------
+// Controlling the phone app (its DUMP-guarded activity and status provider)
+// ---------------------------------------------------------------------------------------
+
+const CONTROL_ACTIVITY: &str = "com.demoz.hubbridge/.ControlActivity";
+const STATUS_URI: &str = "content://com.demoz.hubbridge.status/state";
+const SERVICE: &str = "com.demoz.hubbridge/.BridgeService";
+const CONTROL_TIMEOUT: Duration = Duration::from_secs(10);
+const STATE_TIMEOUT: Duration = Duration::from_secs(5);
+
+/// Whether the bridge runs on the phone.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum BridgeState {
+    Running,
+    /// The user turned it off on the phone (or never turned it on).
+    Off,
+    /// Not running although it is not turned off, with the app's reason if it gave one. An
+    /// older app cannot say what the user chose and is reported like this too.
+    Stopped(String),
+    /// adb could not tell.
+    Unknown,
+}
+
+/// The one row of the phone app's status provider.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StatusRow {
+    pub on: bool,
+    pub lan: bool,
+    pub running: bool,
+    pub port: u16,
+    /// The last start error; empty if none.
+    pub error: String,
+}
+
+impl StatusRow {
+    pub fn state(&self) -> BridgeState {
+        if self.running {
+            BridgeState::Running
+        } else if !self.on {
+            BridgeState::Off
+        } else {
+            BridgeState::Stopped(self.error.clone())
+        }
+    }
+}
+
+/// `content query` output: `Row: 0 on=true, lan=true, running=true, port=47800, error=`.
+/// `None` when there is no such row (an older app has no provider).
+pub fn parse_status_row(out: &str) -> Option<StatusRow> {
+    let row = out.lines().find_map(|l| l.trim_start().strip_prefix("Row: 0 "))?;
+    // `error` is the last column and free text: it keeps its commas.
+    let (columns, error) = row.split_once(", error=")?;
+    let column = |name: &str| {
+        columns
+            .split(", ")
+            .find_map(|c| c.strip_prefix(name)?.strip_prefix('='))
+    };
+    let flag = |name: &str| column(name)?.trim().parse::<bool>().ok();
+    Some(StatusRow {
+        on: flag("on")?,
+        lan: flag("lan")?,
+        running: flag("running")?,
+        port: column("port")?.trim().parse().ok()?,
+        error: error.trim().to_string(),
+    })
+}
+
+/// `dumpsys activity services <service>`: whether the service runs. `None` when the output
+/// is not that listing.
+pub fn parse_service_running(out: &str) -> Option<bool> {
+    out.contains("ACTIVITY MANAGER SERVICES").then(|| {
+        out.lines()
+            .any(|l| l.contains("ServiceRecord{") && l.contains("BridgeService"))
+    })
+}
+
+/// Ask the phone whether its bridge runs: the status provider, else (an older app) the
+/// system's list of running services.
+pub async fn bridge_state(serial: &str) -> BridgeState {
+    if let Some(row) = status_row(serial).await {
+        return row.state();
+    }
+    let dumpsys = adb_with_timeout(
+        Some(serial),
+        &["shell", "dumpsys", "activity", "services", SERVICE],
+        STATE_TIMEOUT,
+    )
+    .await;
+    match dumpsys.ok().as_deref().and_then(parse_service_running) {
+        Some(true) => BridgeState::Running,
+        Some(false) => BridgeState::Stopped(String::new()),
+        None => BridgeState::Unknown,
+    }
+}
+
+/// The status provider's row, if the phone app has one and adb reaches it.
+pub async fn status_row(serial: &str) -> Option<StatusRow> {
+    let out = adb_with_timeout(
+        Some(serial),
+        &["shell", "content", "query", "--uri", STATUS_URI],
+        STATE_TIMEOUT,
+    )
+    .await
+    .ok()?;
+    parse_status_row(&out)
+}
+
+/// Keep the bridge service out of Doze and app standby (works over adb without root; OEM
+/// battery managers may still need the user's tap). Best effort: the user may take both away
+/// again, so every start over adb grants them anew.
+pub async fn allow_background(serial: &str) {
+    let whitelist = format!("+{APP_PACKAGE}");
+    let commands: [&[&str]; 2] = [
+        &["shell", "dumpsys", "deviceidle", "whitelist", &whitelist],
+        &[
+            "shell",
+            "cmd",
+            "appops",
+            "set",
+            APP_PACKAGE,
+            "RUN_ANY_IN_BACKGROUND",
+            "allow",
+        ],
+    ];
+    for args in commands {
+        if let Err(e) = adb_with_timeout(Some(serial), args, CONTROL_TIMEOUT).await {
+            tracing::debug!("allow background on {serial}: {e:#}");
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum StartOutcome {
+    /// The phone app took the request. An automatic one it ignores if turned off there.
+    Sent,
+    /// The installed app is too old to be started over adb.
+    NoControlActivity,
+}
+
+/// What `am start` said: it reports most failures in its text, whatever its exit code.
+pub fn parse_am_start(out: &str) -> Result<StartOutcome> {
+    if out.contains("does not exist") {
+        return Ok(StartOutcome::NoControlActivity);
+    }
+    let failure = out.lines().map(str::trim).find(|l| {
+        l.starts_with("Error:")
+            || l.starts_with("Error type")
+            || l.contains("Permission Denial")
+            || l.contains("SecurityException")
+    });
+    match failure {
+        Some(line) => bail!("the phone refused to start HubBridge: {line}"),
+        None => Ok(StartOutcome::Sent),
+    }
+}
+
+/// Turn the phone app's bridge on. `auto` marks a start nobody asked for, which the phone
+/// ignores when the user turned the bridge off there. `lan` picks the mode (true =
+/// Wi-Fi/LAN + ADB); without it the phone keeps the saved one.
+pub async fn start_bridge(serial: &str, auto: bool, lan: Option<bool>) -> Result<StartOutcome> {
+    allow_background(serial).await;
+    let mut args = vec![
+        "shell",
+        "am",
+        "start",
+        "-n",
+        CONTROL_ACTIVITY,
+        "--ez",
+        "on",
+        "true",
+        "--ez",
+        "auto",
+        if auto { "true" } else { "false" },
+    ];
+    if let Some(lan) = lan {
+        args.extend(["--ez", "lan", if lan { "true" } else { "false" }]);
+    }
+    let out = run(Some(serial), &args, CONTROL_TIMEOUT).await?;
+    let text = format!("{}\n{}", out.stdout, out.stderr);
+    match parse_am_start(&text)? {
+        StartOutcome::Sent if !out.success => bail!("adb {}: {}", args.join(" "), text.trim()),
+        outcome => Ok(outcome),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn row(line: &str) -> StatusRow {
+        parse_status_row(line).unwrap()
+    }
+
+    #[test]
+    fn parses_the_status_row() {
+        let r = row("Row: 0 on=true, lan=true, running=true, port=47800, error=\n");
+        assert_eq!(
+            r,
+            StatusRow {
+                on: true,
+                lan: true,
+                running: true,
+                port: 47800,
+                error: String::new(),
+            }
+        );
+        assert_eq!(r.state(), BridgeState::Running);
+
+        let r = row("Row: 0 on=false, lan=false, running=false, port=47800, error=");
+        assert!(!r.lan);
+        assert_eq!(r.state(), BridgeState::Off);
+
+        let r = row("Row: 0 on=true, lan=true, running=false, port=47800, error=port 47800 busy, see logcat\r\n");
+        assert_eq!(r.state(), BridgeState::Stopped("port 47800 busy, see logcat".into()));
+    }
+
+    #[test]
+    fn a_phone_app_without_the_provider_gives_no_row() {
+        for out in [
+            "[ERROR] Unsupported: No such provider: com.demoz.hubbridge.status",
+            "Error while accessing provider:com.demoz.hubbridge.status\njava.lang.IllegalStateException",
+            "No result found.",
+            "",
+        ] {
+            assert_eq!(parse_status_row(out), None, "{out}");
+        }
+    }
+
+    #[test]
+    fn parses_the_running_services() {
+        let running = "ACTIVITY MANAGER SERVICES (dumpsys activity services)\n  User 0 active services:\n  \
+            * ServiceRecord{c0ffee u0 com.demoz.hubbridge/.BridgeService}\n    intent={cmp=com.demoz.hubbridge/.BridgeService}\n";
+        assert_eq!(parse_service_running(running), Some(true));
+        let none = "ACTIVITY MANAGER SERVICES (dumpsys activity services)\n  (nothing)\n";
+        assert_eq!(parse_service_running(none), Some(false));
+        assert_eq!(parse_service_running("error: device offline"), None);
+    }
+
+    #[test]
+    fn parses_am_start_answers() {
+        let sent = "Starting: Intent { cmp=com.demoz.hubbridge/.ControlActivity (has extras) }\n";
+        assert_eq!(parse_am_start(sent).unwrap(), StartOutcome::Sent);
+        let missing = "Starting: Intent { cmp=com.demoz.hubbridge/.ControlActivity (has extras) }\nError type 3\n\
+            Error: Activity class {com.demoz.hubbridge/com.demoz.hubbridge.ControlActivity} does not exist.\n";
+        assert_eq!(parse_am_start(missing).unwrap(), StartOutcome::NoControlActivity);
+        let denied = "Starting: Intent { cmp=com.demoz.hubbridge/.ControlActivity }\n\
+            java.lang.SecurityException: Permission Denial: starting Intent from null (pid=1, uid=2000) \
+            requires android.permission.DUMP\n";
+        let e = parse_am_start(denied).unwrap_err();
+        assert!(e.to_string().contains("Permission Denial"), "{e}");
+        assert!(parse_am_start("Error: Unknown option: --ez").is_err());
+    }
 
     #[test]
     fn parses_devices_l() {
