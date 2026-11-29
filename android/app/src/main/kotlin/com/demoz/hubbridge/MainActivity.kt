@@ -158,7 +158,7 @@ class MainActivity : Activity() {
     }
 
     private fun togglePower() {
-        if (BridgeService.isRunning) {
+        if (PhoneStatus.offersTurnOff(BridgePrefs(this).load().on, BridgeService.isRunning)) {
             BridgeService.send(this, BridgeService.ACTION_STOP)
         } else {
             ensureNotifications()
@@ -242,7 +242,7 @@ class MainActivity : Activity() {
             if (PhoneStatus.warnsNoWifi(running, lan, hasLocalNetwork())) View.VISIBLE else View.GONE
         val exempt = getSystemService(PowerManager::class.java).isIgnoringBatteryOptimizations(packageName)
         battery.visibility = if (exempt) View.GONE else View.VISIBLE
-        power.setText(if (running) R.string.turn_off else R.string.turn_on)
+        power.setText(if (PhoneStatus.offersTurnOff(saved.on, running)) R.string.turn_off else R.string.turn_on)
 
         pinView.visibility = if (pairing) View.VISIBLE else View.GONE
         if (pairing) {

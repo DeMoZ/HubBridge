@@ -1,7 +1,9 @@
 package com.demoz.hubbridge
 
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
 import org.junit.Test
 
 private val onLan = Saved(on = true, lan = true)
@@ -83,6 +85,14 @@ class StartRulesTest {
     @Test
     fun aNewInstallIsOffInLanMode() {
         assertEquals(Saved(on = false, lan = true), Saved())
+    }
+
+    @Test
+    fun aBootOrUpdateLeavesARunningBridgeAlone() {
+        val start = StartRules.decide(Trigger.PACKAGE_REPLACED, onLan)
+        assertTrue(StartRules.receiverActs(start, running = false))
+        assertFalse(StartRules.receiverActs(start, running = true))
+        assertFalse(StartRules.receiverActs(StartRules.decide(Trigger.BOOT, offAdb), running = false))
     }
 
     @Test

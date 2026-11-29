@@ -38,7 +38,8 @@ class StatusProvider : ContentProvider() {
         }
     }
 
-    override fun getType(uri: Uri): String? = throw UnsupportedOperationException()
+    // The permission does not guard this one: any app may ask, and gets no type, not a crash.
+    override fun getType(uri: Uri): String? = null
 
     override fun insert(uri: Uri, values: ContentValues?): Uri? = throw UnsupportedOperationException()
 

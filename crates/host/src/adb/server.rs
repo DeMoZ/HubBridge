@@ -6,13 +6,11 @@
 //! stopped: other programs share it.
 
 use std::path::Path;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 /// adb's own default.
 const DEFAULT_SERVER_PORT: u16 = 5037;
 const PROBE_TIMEOUT: Duration = Duration::from_millis(300);
-/// A server seen this recently is not looked for again.
-const SEEN_FOR: Duration = Duration::from_secs(2);
 
 /// The port of the server adb talks to: `$ANDROID_ADB_SERVER_PORT`, else 5037.
 fn server_port(var: Option<&str>) -> u16 {
@@ -32,21 +30,20 @@ pub(super) async fn ensure_server(adb: &Path) {
     if !cfg!(target_os = "macos") {
         return;
     }
-    // One at a time: several commands at once must not start several servers.
-    static SEEN: tokio::sync::Mutex<Option<Instant>> = tokio::sync::Mutex::const_new(None);
-    let mut seen = SEEN.lock().await;
-    if seen.is_some_and(|t| t.elapsed() < SEEN_FOR) {
-        return;
-    }
     let port = server_port(std::env::var("ANDROID_ADB_SERVER_PORT").ok().as_deref());
+    start_unless_listening(port, || start(adb)).await;
+}
+
+/// Looked for before every command: a server remembered as running could have been stopped
+/// since, and the command would then start one itself, as part of this program.
+async fn start_unless_listening<F: Future<Output = ()>>(port: u16, start: impl FnOnce() -> F) {
+    // One at a time: several commands at once must not start several servers.
+    static ONE: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+    let _one = ONE.lock().await;
     if !listens(port).await {
-        start(adb).await;
-        if !listens(port).await {
-            // The command that follows reports what is wrong.
-            return;
-        }
+        // If it does not come up, the command that follows reports what is wrong.
+        start().await;
     }
-    *seen = Some(Instant::now());
 }
 
 #[cfg(not(target_os = "macos"))]
@@ -93,9 +90,30 @@ mod disclaimed {
         }
     }
 
+    /// A server outlives this program, so it must take nothing of it along: only the three
+    /// standard streams are open in the child, every signal is back to its default (Rust
+    /// ignores SIGPIPE, and an ignored signal is inherited) and none is blocked.
+    ///
+    /// # Safety
+    /// `attributes` was initialised by `posix_spawnattr_init`.
+    unsafe fn inherit_nothing(attributes: &mut libc::posix_spawnattr_t) -> io::Result<()> {
+        let flags = libc::POSIX_SPAWN_CLOEXEC_DEFAULT | libc::POSIX_SPAWN_SETSIGDEF | libc::POSIX_SPAWN_SETSIGMASK;
+        // SAFETY: the sets are initialised before they are read, and the attributes are
+        // initialised (the caller's promise).
+        unsafe {
+            let mut all: libc::sigset_t = std::mem::zeroed();
+            let mut none: libc::sigset_t = std::mem::zeroed();
+            libc::sigfillset(&mut all);
+            libc::sigemptyset(&mut none);
+            checked(libc::posix_spawnattr_setsigdefault(attributes, &all))?;
+            checked(libc::posix_spawnattr_setsigmask(attributes, &none))?;
+            checked(libc::posix_spawnattr_setflags(attributes, flags as libc::c_short))
+        }
+    }
+
     /// Run a program as a process responsible for itself (a plain spawn where macOS lacks
-    /// the call), with no standard streams. Returns its exit status; past `limit` it is
-    /// killed. Blocks.
+    /// the call), with no standard streams and nothing else inherited. Returns its exit
+    /// status; past `limit` it is killed. Blocks.
     pub(super) fn run(program: &Path, args: &[&str], limit: Duration) -> io::Result<i32> {
         let nul = |e: std::ffi::NulError| io::Error::new(io::ErrorKind::InvalidInput, e);
         let program = CString::new(program.as_os_str().as_bytes()).map_err(nul)?;
@@ -119,6 +137,11 @@ mod disclaimed {
             checked(libc::posix_spawnattr_init(&mut attributes))?;
             let mut actions: libc::posix_spawn_file_actions_t = std::mem::zeroed();
             if let Err(e) = checked(libc::posix_spawn_file_actions_init(&mut actions)) {
+                libc::posix_spawnattr_destroy(&mut attributes);
+                return Err(e);
+            }
+            if let Err(e) = inherit_nothing(&mut attributes) {
+                libc::posix_spawn_file_actions_destroy(&mut actions);
                 libc::posix_spawnattr_destroy(&mut attributes);
                 return Err(e);
             }
@@ -178,6 +201,26 @@ mod disclaimed {
         }
 
         #[test]
+        fn a_disclaimed_program_inherits_no_descriptor_and_no_ignored_signal() {
+            use std::os::fd::AsRawFd;
+            let short = Duration::from_secs(5);
+            let sh = |script: &str| run(Path::new("/bin/sh"), &["-c", script], short);
+            let file = std::fs::File::open("/dev/null").unwrap();
+            // SAFETY: duplicates an open descriptor to a free number from 100 up, without
+            // close-on-exec; it is closed below.
+            let fd = unsafe { libc::fcntl(file.as_raw_fd(), libc::F_DUPFD, 100) };
+            assert!(fd >= 100);
+            let seen = sh(&format!("test -e /dev/fd/{fd}"));
+            // SAFETY: the descriptor made above.
+            unsafe { libc::close(fd) };
+            assert_eq!(seen.unwrap(), 1, "descriptor {fd} reached the child");
+            assert_eq!(sh("test -e /dev/fd/2").unwrap(), 0);
+            // This test binary ignores SIGPIPE, as every Rust program does.
+            let e = sh("kill -PIPE $$; exit 0").unwrap_err();
+            assert!(e.to_string().contains("signal"), "{e}");
+        }
+
+        #[test]
         fn a_disclaimed_program_reports_its_exit_status_and_is_killed_late() {
             let short = Duration::from_secs(5);
             assert_eq!(run(Path::new("/bin/sh"), &["-c", "exit 7"], short).unwrap(), 7);
@@ -200,6 +243,20 @@ mod tests {
         for wrong in ["", "0", "no", "70000"] {
             assert_eq!(server_port(Some(wrong)), 5037, "{wrong}");
         }
+    }
+
+    #[tokio::test]
+    async fn a_server_that_stops_is_started_again_by_the_next_command() {
+        let server = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = server.local_addr().unwrap().port();
+        let started = std::cell::Cell::new(0);
+        let count = || async { started.set(started.get() + 1) };
+        start_unless_listening(port, count).await;
+        assert_eq!(started.get(), 0);
+        // Stopped right after it was seen.
+        drop(server);
+        start_unless_listening(port, count).await;
+        assert_eq!(started.get(), 1);
     }
 
     /// Starts a second adb server on a free port, leaving the shared one alone, and stops

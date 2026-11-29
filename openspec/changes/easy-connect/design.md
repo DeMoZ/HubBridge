@@ -174,7 +174,9 @@ system can send, so `exported="true"` lets no other app in. It needs `RECEIVE_BO
 
 When `StartRules` says start, it does two things:
 
-1. It posts the "HubBridge is off: tap to turn it on" notification on its own channel (importance default).
+1. It posts the "HubBridge is off: tap to turn it on" notification on its own channel (importance low,
+   alert once: it is posted at every boot and update, and again after every failed start). It does nothing
+   when the bridge runs already, and every start that ends with the bridge running removes the notification.
 2. It calls `startForegroundService`.
 
 Android 12+ lets an app start a foreground service from these broadcasts, and `connectedDevice` is not one of
@@ -235,12 +237,18 @@ as UniversalKM's `MotionService` does.
 - `Client::open` no longer saves a loopback `last_addr`. `hubbridge_host::resolve` and the window ignore a
   loopback `last_addr` from older key stores. `hubbridge agents` prints "-" for it. The key store file format is
   unchanged.
-- **Wrong phone at an address.** When the answering agent id is not the target's:
+- **Wrong phone at an address.** When the answering agent id is not the target's, on the network:
   - a paired but different phone is closed at once;
-  - an unknown id (`UnknownAgent`) is reported as "another phone answers at <addr>".
+  - an unknown or "not paired" id is reported as "another phone answers at <addr>"; while mDNS does not see the
+    target, `pair` is offered for that address (a reinstalled app has a new id).
 
   Both count as failed attempts, never as `needs_pair`. This matters when DHCP gives the old address to someone
-  else.
+  else. After either, the same attempt still tries the linked phone's forward.
+- **Another id through the linked forward.** An id this computer holds no key for, answering "not paired" or
+  unknown there, is the target with a reinstalled app: `needs_pair`. A phone this computer is paired with shows
+  that the link is wrong: it is dropped. Pairing through the forward moves the link to the new id.
+- `link_by_address` guesses only from the addresses mDNS gives now, never from a saved one.
+- A saved `Target::Adb` whose transport is not ready at start-up becomes the linked phone, or the only paired one.
 - *Alternative:* keep `Target::Adb` as the saved target, and re-find the serial by `ro.serialno`. That still
   needs adb to be up and ignores Wi-Fi when adb is down. The phone is what the user picked.
 
@@ -267,7 +275,7 @@ The first rule that matches wins:
 
 1. `needs_pair` → `pairing_lost` [Pair].
 2. `Version` → `app_too_old` / `app_too_new` [Install app if adb has the phone].
-3. macOS and `NoRoute` to a private, link-local or same-subnet address → `local_network`
+3. macOS and `NoRoute` to an address in the subnet of an interface that is up → `local_network`
    [Open Local Network settings].
 4. adb has the phone and the app is not installed → `not_installed` [Install app].
 5. adb has the phone and the bridge is `Off` → `bridge_off` [Start on phone].
@@ -279,7 +287,7 @@ The first rule that matches wins:
 No advice is shown before the problem has lasted 3 s (the `problemDelay` from UniversalKM).
 
 `ConnectErrorKind` comes from a small typed error in `client.rs`. `tcp()` keeps each address with its
-`io::Error` (`HostUnreachable` / raw 65 or 51 on macOS give `NoRoute`). The handshake keeps the `LinkError`.
+`io::Error` (`HostUnreachable` / raw 65 on macOS give `NoRoute`; 51, which an offline Mac gets, does not). The handshake keeps the `LinkError`.
 
 `advise` builds no texts: the page has them, in en and ru. The top bar keeps its states (desktop-window-design).
 
@@ -297,7 +305,8 @@ All of them run with timeouts (5–10 s).
 
 `poll_adb` drives the automatic start. When the target phone is linked, adb lists it as ready, the app is
 installed, the target has been not connected for at least 5 s, and `bridge_state` is not `Running`, the window
-sends an automatic start. It does this at most once per 60 s per phone, records `auto_started_ms` for the card
+sends an automatic start. A bridge seen `Off` gets one, which the phone ignores, and no more until it is seen in
+another state or the connection state starts over. It does this at most once per 60 s per phone, records `auto_started_ms` for the card
 note, and wakes the connection loop (D10).
 
 `bridge_state` is read only in that situation (not connected and adb ready), at most every 6 s, so a connected
@@ -365,10 +374,12 @@ uses the same strings: "Connected to MacBook Pro", "Waiting for MacBook Pro", "P
 
 ### D12. adb server started disclaimed on macOS (stage 3)
 
-`adb::ensure_server()` runs before every adb command, with a 2 s cache.
+`adb::ensure_server()` runs before every adb command. Nothing is cached: a server stopped a moment ago must not
+be started again by the command itself.
 
 1. It probes `127.0.0.1:<ANDROID_ADB_SERVER_PORT or 5037>` with a 300 ms TCP connect.
 2. If the probe fails, on macOS it runs `adb start-server` through `posix_spawn`, with
+   `POSIX_SPAWN_CLOEXEC_DEFAULT`, every signal back to its default, an empty signal mask and
    `responsibility_spawnattrs_setdisclaim(attr, 1)` looked up by `dlsym(RTLD_DEFAULT, …)`. It falls back to a
    plain spawn when the call is missing, sends stdio to `/dev/null`, and waits up to 10 s.
 3. On Windows it does nothing: the existing implicit start stays.

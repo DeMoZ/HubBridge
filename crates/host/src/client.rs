@@ -224,11 +224,11 @@ pub fn error_kind(e: &anyhow::Error) -> ConnectErrorKind {
 /// One kind for several addresses. A refusal proves the network reaches the phone, so it
 /// counts before a "no route" of another address; otherwise the last answer stands.
 fn tcp_error_kind(attempts: &[(SocketAddr, io::ErrorKind, Option<i32>)]) -> ConnectErrorKind {
-    /// `ENETUNREACH` and `EHOSTUNREACH` of macOS.
-    const NO_ROUTE_CODES: [i32; 2] = [51, 65];
+    /// `EHOSTUNREACH` of macOS, "no route to host". `ENETUNREACH` (51) is what an offline
+    /// computer gets, and says nothing about a denied permission.
+    const NO_ROUTE_TO_HOST: i32 = 65;
     let no_route = |(_, kind, code): &&(SocketAddr, io::ErrorKind, Option<i32>)| {
-        matches!(kind, io::ErrorKind::HostUnreachable | io::ErrorKind::NetworkUnreachable)
-            || code.is_some_and(|c| NO_ROUTE_CODES.contains(&c))
+        *kind == io::ErrorKind::HostUnreachable || (cfg!(target_os = "macos") && *code == Some(NO_ROUTE_TO_HOST))
     };
     if attempts.iter().any(|a| a.1 == io::ErrorKind::ConnectionRefused) {
         return ConnectErrorKind::Refused;
@@ -868,11 +868,13 @@ mod tests {
             kind(&[("192.168.1.108:47800", Io::TimedOut, None)]),
             ConnectErrorKind::TimedOut
         );
-        for (io_kind, code) in [
-            (Io::Other, Some(65)),
-            (Io::Other, Some(51)),
-            (Io::HostUnreachable, None),
-        ] {
+        // An offline computer: the network, not this host, is unreachable.
+        assert_eq!(
+            kind(&[("192.168.1.108:47800", Io::NetworkUnreachable, Some(51))]),
+            ConnectErrorKind::Other
+        );
+        let macos_code = cfg!(target_os = "macos").then_some((Io::Other, Some(65)));
+        for (io_kind, code) in macos_code.into_iter().chain([(Io::HostUnreachable, None)]) {
             assert_eq!(
                 kind(&[("192.168.1.108:47800", io_kind, code)]),
                 ConnectErrorKind::NoRoute(lan)

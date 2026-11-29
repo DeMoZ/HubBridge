@@ -3,7 +3,7 @@
     <string name="status_off">HubBridge выключен: компьютеры не могут подключиться.</string>
     <string name="status_starting">HubBridge запускается…</string>
     <string name="status_port_busy">HubBridge не может запуститься: порт %1$s занят.</string>
-    <string name="status_start_refused">Android не дал HubBridge запуститься. Нажмите «Включить».</string>
+    <string name="status_start_refused">Android не дал HubBridge запуститься. Нажмите на уведомление HubBridge, чтобы повторить.</string>
     <string name="status_pairing">Сопряжение: введите PIN ниже на компьютере.</string>
     <string name="status_connected">HubBridge включён. Подключён: %1$s.</string>
     <string name="status_waiting">HubBridge включён и ждёт: %1$s. Подключение произойдёт само.</string>

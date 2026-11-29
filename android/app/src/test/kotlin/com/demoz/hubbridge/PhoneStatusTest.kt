@@ -62,6 +62,14 @@ class PhoneStatusTest {
     }
 
     @Test
+    fun aBridgeThatIsOnCanAlwaysBeTurnedOff() {
+        assertTrue(PhoneStatus.offersTurnOff(on = true, running = false))
+        assertTrue(PhoneStatus.offersTurnOff(on = true, running = true))
+        assertTrue(PhoneStatus.offersTurnOff(on = false, running = true))
+        assertFalse(PhoneStatus.offersTurnOff(on = false, running = false))
+    }
+
+    @Test
     fun wifiIsMissedOnlyByARunningBridgeInLanMode() {
         assertTrue(PhoneStatus.warnsNoWifi(running = true, lan = true, hasNetwork = false))
         assertFalse(PhoneStatus.warnsNoWifi(running = true, lan = true, hasNetwork = true))

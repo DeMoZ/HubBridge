@@ -875,8 +875,10 @@ function renderConn() {
 // raw error under "Details".
 const adviceLine = (c) => (c.advice ? `<div class="advice sel">${esc(t("adv_" + c.advice.key, c.advice.args))}</div>` : "");
 function pairButton(c) {
-  const tg = c.target || {};
-  return btn(t("pair"), data({ act: "pair", kind: tg.kind, value: tg.value, who: c.target_label }), "small primary");
+  // `advice.args.addr`: an unpaired phone that answered instead of the target is offered.
+  const addr = c.advice && c.advice.args && c.advice.args.addr;
+  const tg = addr ? { kind: "addr", value: addr } : c.target || {};
+  return btn(t("pair"), data({ act: "pair", kind: tg.kind, value: tg.value, who: addr || c.target_label }), "small primary");
 }
 function adviceButton(c) {
   const a = c.advice;

@@ -98,26 +98,61 @@ impl std::fmt::Display for OtherPhone {
 
 impl std::error::Error for OtherPhone {}
 
+/// What a failed attempt means.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Judged {
+    pub kind: ConnectErrorKind,
+    /// A phone this computer has no key for answered on the network instead of the target.
+    pub stranger: bool,
+    /// The linked phone's forward reached another phone that this computer is paired
+    /// with: the link is wrong.
+    pub wrong_link: bool,
+}
+
 /// What a failed attempt means for the target `target_id` (an agent id; `None` when the
-/// target is an adb transport or a typed address, which name no phone). A refusal by a
-/// phone that is not the target says nothing about the pairing with the target: an old
-/// address may belong to another phone by now.
-pub fn attempt_kind(e: &anyhow::Error, target_id: Option<&str>) -> ConnectErrorKind {
+/// target is an adb transport or a typed address, which name no phone). `via_forward`: the
+/// answer came through the forward of the adb phone linked to the target; `paired` tells
+/// whether this computer holds a key for an agent id.
+///
+/// On the network, a refusal by a phone that is not the target says nothing about the
+/// pairing with the target: an old address may belong to another phone by now. Through its
+/// own forward, an id nobody here is paired with is the target itself: a reinstalled app has
+/// a new id and knows no computer.
+pub fn judge(e: &anyhow::Error, target_id: Option<&str>, via_forward: bool, paired: impl Fn(&str) -> bool) -> Judged {
+    let judged = |kind| Judged {
+        kind,
+        stranger: false,
+        wrong_link: false,
+    };
     if e.downcast_ref::<OtherPhone>().is_some() {
-        return ConnectErrorKind::OtherPhone;
+        // It let us in, so it is a paired phone.
+        return Judged {
+            wrong_link: via_forward,
+            ..judged(ConnectErrorKind::OtherPhone)
+        };
     }
     let kind = error_kind(e);
-    let Some(target) = target_id else { return kind };
+    let Some(target) = target_id else {
+        return judged(kind);
+    };
+    if !matches!(kind, ConnectErrorKind::NotPaired | ConnectErrorKind::UnknownAgent(_)) {
+        return judged(kind);
+    }
     let answered = match e.downcast_ref::<LinkError>() {
         Some(LinkError::UnknownAgent(id)) => Some(id.as_str()),
         Some(LinkError::Rejected { agent_id, .. }) => Some(agent_id.as_str()).filter(|id| !id.is_empty()),
         _ => None,
     };
-    match kind {
-        ConnectErrorKind::NotPaired | ConnectErrorKind::UnknownAgent(_) if answered.is_some_and(|id| id != target) => {
-            ConnectErrorKind::OtherPhone
-        }
-        kind => kind,
+    let Some(other) = answered.filter(|id| *id != target) else {
+        return judged(kind);
+    };
+    match (via_forward, paired(other)) {
+        (true, false) => judged(ConnectErrorKind::NotPaired),
+        (via_forward, known) => Judged {
+            kind: ConnectErrorKind::OtherPhone,
+            stranger: !via_forward && !known,
+            wrong_link: via_forward,
+        },
     }
 }
 
@@ -176,8 +211,9 @@ pub async fn wait_retry(wake: &Notify, backoff: Duration) -> bool {
 // Starting the phone app over adb by itself
 // ---------------------------------------------------------------------------------------
 
-/// Whether to send an automatic start now. A bridge the user turned off still gets one a
-/// minute: the phone ignores it, which is cheap and harmless.
+/// Whether to send an automatic start now. A bridge seen turned off gets one request, which
+/// the phone ignores, and no more while it stays off (`asked_while_off`): each one opens the
+/// app's invisible screen on the phone and grants the background permissions again.
 pub fn should_auto_start(
     now: Instant,
     not_connected_since: Option<Instant>,
@@ -185,10 +221,12 @@ pub fn should_auto_start(
     installed: bool,
     state: &BridgeState,
     last_auto: Option<Instant>,
+    asked_while_off: bool,
 ) -> bool {
     ready
         && installed
         && *state != BridgeState::Running
+        && !(*state == BridgeState::Off && asked_while_off)
         && not_connected_since.is_some_and(|t| now.saturating_duration_since(t) >= AUTO_START_AFTER)
         && last_auto.is_none_or(|t| now.saturating_duration_since(t) >= AUTO_START_EVERY)
 }
@@ -285,7 +323,8 @@ pub struct AdviceView {
     pub key: &'static str,
     /// connect | phone_start | install | local_network | pair, or empty for no button.
     pub action: &'static str,
-    /// `name` of the phone; with adb also `phone` (its key) and `serial`.
+    /// `name` of the phone; with adb also `phone` (its key) and `serial`; `addr` of the
+    /// unpaired phone that `pair` is offered for.
     pub args: Value,
 }
 
@@ -324,6 +363,8 @@ pub struct Facts<'a> {
     pub mdns_seen: bool,
     pub adb: Option<AdbPhone>,
     pub last_error: Option<&'a ConnectErrorKind>,
+    /// Where a phone this computer is not paired with answered instead of the target.
+    pub stranger: Option<SocketAddr>,
     /// This computer holds a key for the target phone.
     pub paired: bool,
     pub macos: bool,
@@ -377,6 +418,13 @@ pub fn advise(f: &Facts) -> Option<AdviceView> {
         }
     }
     if f.last_error == Some(&ConnectErrorKind::OtherPhone) {
+        // With the target gone from the network, the phone that answers may be the target
+        // with a new id (the app was reinstalled): it can be paired.
+        if let Some(addr) = f.stranger.filter(|_| !f.mdns_seen) {
+            let mut said = advice("other_phone", "pair")?;
+            said.args["addr"] = json!(addr.to_string());
+            return Some(said);
+        }
         return advice("other_phone", "connect");
     }
     if f.mdns_seen {
@@ -495,38 +543,60 @@ mod tests {
         }
     }
 
+    fn rejected_by(id: &str) -> anyhow::Error {
+        LinkError::Rejected {
+            code: HelloError::NotPaired,
+            message: String::new(),
+            agent_id: id.into(),
+        }
+        .into()
+    }
+
+    fn unknown(id: &str) -> anyhow::Error {
+        LinkError::UnknownAgent(id.into()).into()
+    }
+
+    /// This computer is paired with `mine` and `second`.
+    fn kind_of(e: &anyhow::Error, target: Option<&str>, via_forward: bool) -> (ConnectErrorKind, bool, bool) {
+        let j = judge(e, target, via_forward, |id| matches!(id, "mine" | "second"));
+        (j.kind, j.stranger, j.wrong_link)
+    }
+
     #[test]
-    fn another_phones_refusal_is_not_a_lost_pairing() {
-        let rejected = |id: &str| -> anyhow::Error {
-            LinkError::Rejected {
-                code: HelloError::NotPaired,
-                message: String::new(),
-                agent_id: id.into(),
-            }
-            .into()
-        };
+    fn another_phones_refusal_on_the_network_is_not_a_lost_pairing() {
+        use ConnectErrorKind as Kind;
+        let network = |e: anyhow::Error| kind_of(&e, Some("mine"), false);
+        assert_eq!(network(rejected_by("mine")), (Kind::NotPaired, false, false));
         assert_eq!(
-            attempt_kind(&rejected("mine"), Some("mine")),
-            ConnectErrorKind::NotPaired
+            network(unknown("mine")),
+            (Kind::UnknownAgent("mine".into()), false, false)
         );
-        assert_eq!(
-            attempt_kind(&rejected("other"), Some("mine")),
-            ConnectErrorKind::OtherPhone
-        );
-        assert_eq!(attempt_kind(&rejected("other"), None), ConnectErrorKind::NotPaired);
-        let unknown = |id: &str| -> anyhow::Error { LinkError::UnknownAgent(id.into()).into() };
-        assert_eq!(
-            attempt_kind(&unknown("other"), Some("mine")),
-            ConnectErrorKind::OtherPhone
-        );
-        assert_eq!(
-            attempt_kind(&unknown("mine"), Some("mine")),
-            ConnectErrorKind::UnknownAgent("mine".into())
-        );
+        // A phone nobody here is paired with: it may be offered for pairing.
+        assert_eq!(network(rejected_by("new")), (Kind::OtherPhone, true, false));
+        assert_eq!(network(unknown("new")), (Kind::OtherPhone, true, false));
+        // A paired one that forgot this computer is simply another phone.
+        assert_eq!(network(rejected_by("second")), (Kind::OtherPhone, false, false));
         let other = OtherPhone {
             addr: addr("192.168.1.108:47800"),
         };
-        assert_eq!(attempt_kind(&other.into(), Some("mine")), ConnectErrorKind::OtherPhone);
+        assert_eq!(network(other.into()), (Kind::OtherPhone, false, false));
+        // A target that names no phone takes the answer as it is.
+        assert_eq!(kind_of(&rejected_by("new"), None, false).0, Kind::NotPaired);
+    }
+
+    #[test]
+    fn through_its_own_forward_an_unpaired_id_is_the_reinstalled_target() {
+        use ConnectErrorKind as Kind;
+        let forward = |e: anyhow::Error| kind_of(&e, Some("mine"), true);
+        assert_eq!(forward(rejected_by("new")), (Kind::NotPaired, false, false));
+        assert_eq!(forward(unknown("new")), (Kind::NotPaired, false, false));
+        assert_eq!(PairingGate::default().on_result(&Kind::NotPaired), Verdict::NeedsPair);
+        // Another paired phone there shows that the link is wrong.
+        assert_eq!(forward(rejected_by("second")), (Kind::OtherPhone, false, true));
+        let other = OtherPhone {
+            addr: addr("127.0.0.1:53647"),
+        };
+        assert_eq!(forward(other.into()), (Kind::OtherPhone, false, true));
     }
 
     #[tokio::test(start_paused = true)]
@@ -561,7 +631,7 @@ mod tests {
         let at = |secs| start + Duration::from_secs(secs);
         let stopped = BridgeState::Stopped(String::new());
         let go = |now, since, ready, installed, state: &BridgeState, last| {
-            should_auto_start(now, since, ready, installed, state, last)
+            should_auto_start(now, since, ready, installed, state, last, false)
         };
         assert!(go(at(5), Some(start), true, true, &stopped, None));
         assert!(!go(at(4), Some(start), true, true, &stopped, None));
@@ -570,8 +640,14 @@ mod tests {
         assert!(!go(at(5), Some(start), false, true, &stopped, None));
         assert!(!go(at(5), Some(start), true, false, &stopped, None));
         assert!(!go(at(5), Some(start), true, true, &BridgeState::Running, None));
-        // Off stays off on the phone's side: one ignored request a minute is harmless.
+        // The phone ignores an automatic start while it is off: it is told once.
         assert!(go(at(5), Some(start), true, true, &BridgeState::Off, None));
+        let told = |state: &BridgeState| should_auto_start(at(600), Some(start), true, true, state, Some(at(5)), true);
+        assert!(!told(&BridgeState::Off));
+        // Killed, force-stopped or after a reboot with the choice "on": not off.
+        assert!(told(&stopped));
+        assert!(told(&BridgeState::Stopped("port 47800 busy".into())));
+        assert!(told(&BridgeState::Unknown));
         assert!(go(at(5), Some(start), true, true, &BridgeState::Unknown, None));
         assert!(!go(at(64), Some(start), true, true, &stopped, Some(at(5))));
         assert!(go(at(65), Some(start), true, true, &stopped, Some(at(5))));
@@ -651,6 +727,7 @@ mod tests {
             mdns_seen: false,
             adb: None,
             last_error: None,
+            stranger: None,
             paired: true,
             macos: true,
             ifaces: &[],
@@ -725,12 +802,30 @@ mod tests {
     fn no_route_on_the_local_network_is_macos_blocking() {
         let lan = ConnectErrorKind::NoRoute(addr("192.168.1.108:47800"));
         let wan = ConnectErrorKind::NoRoute(addr("8.8.8.8:47800"));
+        let home = [Iface {
+            addr: "192.168.1.20".parse().unwrap(),
+            netmask: "255.255.255.0".parse().unwrap(),
+        }];
         let f = Facts {
             last_error: Some(&lan),
             adb: adb(false, None),
+            ifaces: &home,
             ..facts()
         };
         assert_eq!(said(&f), ("local_network", "local_network"));
+        // This computer is offline, or on another network: nothing is blocked.
+        let office = [Iface {
+            addr: "10.0.0.7".parse().unwrap(),
+            netmask: "255.255.255.0".parse().unwrap(),
+        }];
+        for ifaces in [&[][..], &office[..]] {
+            let f = Facts {
+                last_error: Some(&lan),
+                ifaces,
+                ..facts()
+            };
+            assert_eq!(said(&f), ("phone_not_seen", "connect"));
+        }
         assert_eq!(
             said(&Facts {
                 macos: false,
@@ -741,6 +836,7 @@ mod tests {
         );
         let f = Facts {
             last_error: Some(&wan),
+            ifaces: &home,
             ..facts()
         };
         assert_eq!(said(&f), ("phone_not_seen", "connect"));
@@ -786,6 +882,13 @@ mod tests {
             ..facts()
         };
         assert_eq!(said(&f), ("other_phone", "connect"));
+        // An unpaired phone answers: Pair is offered only while the target is not seen.
+        let stranger = Some(addr("192.168.1.108:47800"));
+        let f = Facts { stranger, ..f };
+        assert_eq!(said(&f), ("other_phone", "connect"));
+        let f = Facts { mdns_seen: false, ..f };
+        assert_eq!(said(&f), ("other_phone", "pair"));
+        assert_eq!(advise(&f).unwrap().args["addr"], "192.168.1.108:47800");
         let f = Facts {
             mdns_seen: true,
             ..facts()

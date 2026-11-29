@@ -47,6 +47,13 @@ object StartRules {
             Decision(start = false, stop = true, saved = saved.copy(on = false))
     }
 
+    /**
+     * Whether a boot or an update has anything left to do. A computer may have started the
+     * bridge before the broadcast arrived: then no start is needed, and "HubBridge is off"
+     * must not be shown.
+     */
+    fun receiverActs(decision: Decision, running: Boolean): Boolean = decision.start && !running
+
     /** The extras of the adb entry point (`ControlActivity`). Without `on` there is no request. */
     fun controlTrigger(on: Boolean?, auto: Boolean): Trigger? = when {
         on == null -> null

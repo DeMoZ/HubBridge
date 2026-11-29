@@ -3,18 +3,20 @@
 //! over adb and waking the connection loop.
 
 use std::collections::HashMap;
+use std::net::SocketAddr;
 use std::process::Command;
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
 use std::time::{Duration, Instant};
 
-use hubbridge_host::ConnectErrorKind;
 use hubbridge_host::adb::{self, AdbDevice, BridgeState, StartOutcome};
+use hubbridge_host::client::ConnectError;
 use hubbridge_host::install::InstallReport;
 use hubbridge_host::lan;
+use hubbridge_host::{Client, ConnectErrorKind, Store};
 use serde_json::json;
 
-use super::phone::{self, AdbPhone, Facts, HeldLink, RestoreAction};
+use super::phone::{self, AdbPhone, Facts, HeldLink, Judged, OtherPhone, RestoreAction};
 use super::{App, Model, PhoneView, Target, lock, now_ms, short};
 
 /// Why the target is not connected, for the cause sentence.
@@ -22,6 +24,128 @@ use super::{App, Model, PhoneView, Target, lock, now_ms, short};
 pub(super) struct Down {
     pub since: Option<Instant>,
     pub error: Option<ConnectErrorKind>,
+    /// Where a phone this computer is not paired with answered instead of the target.
+    pub stranger: Option<SocketAddr>,
+}
+
+/// The addresses of one attempt, tried in this order.
+#[derive(Debug, Default)]
+pub(super) struct Paths {
+    pub direct: Vec<SocketAddr>,
+    /// A forward through the adb phone linked to the target.
+    pub forward: Option<SocketAddr>,
+}
+
+impl Paths {
+    pub fn all(&self) -> Vec<SocketAddr> {
+        self.direct.iter().copied().chain(self.forward).collect()
+    }
+}
+
+/// A failed attempt.
+#[derive(Debug)]
+pub(super) struct Failed {
+    pub error: anyhow::Error,
+    pub judged: Judged,
+    /// The address that answered, if one did.
+    pub answered_at: Option<SocketAddr>,
+}
+
+async fn judged(
+    store: &tokio::sync::Mutex<Store>,
+    error: anyhow::Error,
+    target_id: Option<&str>,
+    via_forward: bool,
+    answered_at: Option<SocketAddr>,
+) -> Failed {
+    let store = store.lock().await;
+    let judged = phone::judge(&error, target_id, via_forward, |id| store.key_for(id).is_some());
+    Failed {
+        error,
+        judged,
+        answered_at,
+    }
+}
+
+/// A session with the target through these addresses; another phone's is closed.
+async fn connect_to(
+    store: &tokio::sync::Mutex<Store>,
+    addrs: &[SocketAddr],
+    target_id: Option<&str>,
+) -> anyhow::Result<Client> {
+    let client = {
+        let mut store = store.lock().await;
+        Client::connect(addrs, &mut store).await?
+    };
+    if target_id.is_some_and(|id| id != client.agent_id) {
+        let addr = client.addr;
+        client.close().await;
+        return Err(OtherPhone { addr }.into());
+    }
+    Ok(client)
+}
+
+/// One attempt. The first network address that answers ends the network part; the forward
+/// follows when none answers, and also when the one that answered is another phone: the
+/// target's old address may be someone else's by now, or its app may have been reinstalled,
+/// which only its own forward can tell.
+pub(super) async fn connect_paths(
+    store: &tokio::sync::Mutex<Store>,
+    paths: &Paths,
+    target_id: Option<&str>,
+) -> Result<Client, Failed> {
+    let mut unreached = Vec::new();
+    let mut another = None;
+    // One at a time, to know which one answered.
+    for &addr in &paths.direct {
+        let error = match connect_to(store, &[addr], target_id).await {
+            Ok(client) => return Ok(client),
+            Err(e) => e,
+        };
+        match error.downcast::<ConnectError>() {
+            Ok(e) => unreached.extend(e.attempts),
+            Err(e) => {
+                let failed = judged(store, e, target_id, false, Some(addr)).await;
+                if failed.judged.kind != ConnectErrorKind::OtherPhone {
+                    return Err(failed);
+                }
+                another = Some(failed);
+                break;
+            }
+        }
+    }
+    if let Some(forward) = paths.forward {
+        let error = match connect_to(store, &[forward], target_id).await {
+            Ok(client) => return Ok(client),
+            Err(e) => e,
+        };
+        match error.downcast::<ConnectError>() {
+            Ok(e) => unreached.extend(e.attempts),
+            Err(e) => return Err(judged(store, e, target_id, true, Some(forward)).await),
+        }
+    }
+    match another {
+        Some(failed) => Err(failed),
+        None => {
+            let error = ConnectError { attempts: unreached }.into();
+            Err(judged(store, error, target_id, false, None).await)
+        }
+    }
+}
+
+/// What a target saved as an adb transport becomes at start-up. 0.1.0 saved the transport,
+/// and a reboot removes or renames it. A transport that is ready is kept: it works, and its
+/// first session turns it into the phone. Otherwise it becomes the phone linked to it, or
+/// the only paired one.
+fn saved_target(saved: Target, ready: bool, linked: Option<String>, paired: &[String]) -> Target {
+    if !matches!(saved, Target::Adb(_)) || ready {
+        return saved;
+    }
+    match (linked, paired) {
+        (Some(id), _) => Target::Agent(id),
+        (None, [only]) => Target::Agent(only.clone()),
+        _ => saved,
+    }
 }
 
 /// Kept between adb polls so that a transport that drops for a moment shows no warning.
@@ -49,6 +173,23 @@ pub(super) struct BridgeCheck {
     last_auto: Option<Instant>,
     auto_started_ms: Option<u64>,
     in_flight: bool,
+    /// An automatic start was already sent to the bridge seen turned off.
+    asked_while_off: bool,
+}
+
+impl BridgeCheck {
+    /// Whether to send an automatic start now; remembers that one is sent.
+    fn take_auto_start(&mut self, now: Instant, down_since: Option<Instant>, state: &BridgeState) -> bool {
+        if *state != BridgeState::Off {
+            self.asked_while_off = false;
+        }
+        let due = phone::should_auto_start(now, down_since, true, true, state, self.last_auto, self.asked_while_off);
+        if due {
+            self.last_auto = Some(now);
+            self.asked_while_off = *state == BridgeState::Off;
+        }
+        due
+    }
 }
 
 fn state_name(state: &BridgeState) -> &'static str {
@@ -244,6 +385,71 @@ impl App {
 
     // --- which phone ---------------------------------------------------------------------
 
+    pub(super) async fn migrate_saved(&self, saved: Target) -> Target {
+        let Target::Adb(serial) = &saved else { return saved };
+        let serial = serial.clone();
+        let paired: Vec<String> = self.store.lock().await.data.agents.keys().cloned().collect();
+        let ready = lock(&self.model)
+            .adb
+            .phones
+            .iter()
+            .any(|p| p.transports.iter().any(|t| t.serial == serial && t.state == "device"));
+        // A cable's serial is the phone's `ro.serialno` itself.
+        let phone = lock(&self.facts)
+            .get(&serial)
+            .and_then(|f| f.phone_serial.clone())
+            .unwrap_or_else(|| serial.clone());
+        let linked = lock(&self.settings)
+            .agent_phones
+            .iter()
+            .find(|(id, key)| **key == phone && paired.contains(id))
+            .map(|(id, _)| id.clone());
+        let target = saved_target(saved, ready, linked, &paired);
+        // A cable keeps its serial, so adb stays a way to this phone.
+        if let Target::Agent(id) = &target
+            && !adb::is_network_serial(&serial)
+        {
+            let mut s = lock(&self.settings);
+            if !s.agent_phones.contains_key(id) {
+                s.agent_phones.insert(id.clone(), serial);
+                s.save();
+            }
+        }
+        target
+    }
+
+    /// Pairing through the forward of `old`'s phone shows that this phone is `new` now.
+    pub(super) fn move_link(&self, old: &str, new: &str) {
+        if old == new {
+            return;
+        }
+        let mut s = lock(&self.settings);
+        if let Some(phone) = s.agent_phones.remove(old) {
+            s.agent_phones.insert(new.to_string(), phone);
+            s.save();
+        }
+    }
+
+    /// A failure before any address was tried.
+    pub(super) async fn judge_failure(&self, error: anyhow::Error, target_id: Option<&str>) -> Failed {
+        judged(&self.store, error, target_id, false, None).await
+    }
+
+    /// Keep what the cause sentence needs, and drop a link the attempt showed to be wrong.
+    pub(super) fn note_failure(&self, target_id: Option<&str>, failed: Failed) {
+        if failed.judged.wrong_link
+            && let Some(id) = target_id
+        {
+            let mut s = lock(&self.settings);
+            if s.agent_phones.remove(id).is_some() {
+                s.save();
+            }
+        }
+        let mut down = lock(&self.down);
+        down.stranger = failed.answered_at.filter(|_| failed.judged.stranger);
+        down.error = Some(failed.judged.kind);
+    }
+
     fn phone_of_target(&self, target: &Target, phones: &[PhoneView]) -> Option<PhoneView> {
         target_phone(target, &lock(&self.settings).agent_phones, phones).cloned()
     }
@@ -281,13 +487,14 @@ impl App {
         }
     }
 
-    /// Link the paired phones to adb network transports at their Wi-Fi addresses. A link
-    /// learned from a session is never replaced by this guess.
+    /// Link the paired phones to adb network transports at the Wi-Fi addresses mDNS gives
+    /// for them now: a saved address may be another phone's by now. A link learned from a
+    /// session is never replaced by this guess.
     pub(super) fn link_by_address(&self, phones: &[PhoneView]) {
         let agents: Vec<(String, Vec<std::net::SocketAddr>)> = lock(&self.model)
             .agents
             .iter()
-            .filter(|a| a.paired)
+            .filter(|a| a.paired && a.online)
             .map(|a| {
                 let addrs = a.addrs.iter().filter_map(|a| a.parse().ok()).collect();
                 (a.agent_id.clone(), addrs)
@@ -321,13 +528,14 @@ impl App {
             .as_ref()
             .and_then(|t| self.phone_of_target(t, &m.adb.phones))
             .map(|p| p.key);
-        let (since, error) = {
+        let (since, error, stranger) = {
             let mut down = lock(&self.down);
             if !looking(&m.conn.state) && m.conn.state != "needs_pair" {
                 *down = Down::default();
                 return;
             }
-            (*down.since.get_or_insert_with(Instant::now), down.error.clone())
+            let since = *down.since.get_or_insert_with(Instant::now);
+            (since, down.error.clone(), down.stranger)
         };
         m.conn.detail = m.conn.error.clone();
         let Some(target) = &m.conn.target else { return };
@@ -370,6 +578,7 @@ impl App {
             mdns_seen: agent.is_some_and(|a| a.online),
             adb,
             last_error: error.as_ref(),
+            stranger,
             paired: agent.is_some_and(|a| a.paired),
             macos: m.macos,
             ifaces: &ifaces,
@@ -447,6 +656,12 @@ impl App {
             return;
         }
         self.retry_reset.store(true, Ordering::SeqCst);
+        // Said at once: an attempt that is still under way may take seconds to end.
+        self.update(|m| {
+            if looking(&m.conn.state) {
+                m.conn.state = "connecting".into();
+            }
+        });
         self.wake.notify_one();
         let Some(phone) = self.current_phone().filter(|p| p.app_version.is_some()) else {
             return;
@@ -484,6 +699,7 @@ impl App {
         for check in lock(&self.checks).values_mut() {
             check.state = None;
             check.checked = None;
+            check.asked_while_off = false;
         }
     }
 
@@ -545,11 +761,9 @@ impl App {
         {
             let mut checks = lock(&self.checks);
             let check = checks.entry(key.to_string()).or_default();
-            let now = Instant::now();
-            if !phone::should_auto_start(now, since, true, true, &state, check.last_auto) {
+            if !check.take_auto_start(Instant::now(), since, &state) {
                 return;
             }
-            check.last_auto = Some(now);
         }
         match adb::start_bridge(serial, true, None).await {
             Ok(StartOutcome::Sent) => {}
@@ -641,13 +855,15 @@ mod tests {
     use std::collections::BTreeMap;
     use std::path::PathBuf;
 
+    use std::sync::Mutex;
+
     use hubbridge_agent::{Agent, AgentConfig};
+    use hubbridge_host::discovery::DiscoveredAgent;
     use hubbridge_host::store::PairedAgent;
-    use hubbridge_host::{Client, Store};
     use hubbridge_link::Secret;
 
-    use super::super::phone::{PairingGate, Verdict, attempt_kind};
-    use super::super::{Request, Settings, TransportView};
+    use super::super::phone::{PairingGate, Verdict};
+    use super::super::{AgentLink, AgentView, PhoneFacts, Request, Settings, TransportView};
     use super::*;
 
     fn temp_dir(tag: &str) -> PathBuf {
@@ -656,47 +872,11 @@ mod tests {
         d
     }
 
-    /// One close after the hello (a restarting bridge) keeps the window reconnecting, and
-    /// the next attempt gets in with the same key.
-    #[tokio::test]
-    async fn one_close_after_the_hello_does_not_ask_for_pairing() {
+    /// An agent in this process, listening on loopback.
+    async fn phone_app(tag: &str) -> (Agent, SocketAddr) {
         let agent = Agent::new(AgentConfig {
-            state_dir: temp_dir("agent"),
-            name: "Test Phone".into(),
-            model: "test".into(),
-            os: "test".into(),
-            app_version: "0".into(),
-            usb_host: true,
-        })
-        .unwrap();
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let real = listener.local_addr().unwrap();
-        let serving = agent.clone();
-        tokio::spawn(async move { serving.serve(listener).await });
-        let mut store = Store::load(&temp_dir("host").join("host.json")).unwrap();
-        let pin = agent.start_pairing();
-        Client::pair(&[real], &mut store, &pin).await.unwrap().close().await;
-        let id = agent.agent_id();
-
-        let mut gate = PairingGate::default();
-        let cut = common::closes_after_hello(&id).await;
-        let e = Client::connect(&[cut], &mut store).await.err().unwrap();
-        let kind = attempt_kind(&e, Some(&id));
-        assert_eq!(kind, ConnectErrorKind::ClosedAfterHello, "{e:#}");
-        assert_eq!(gate.on_result(&kind), Verdict::Retry);
-
-        let client = Client::connect(&[real], &mut store).await.unwrap();
-        assert_eq!(client.agent_id, id);
-        client.close().await;
-        agent.shutdown();
-    }
-
-    /// A phone that does not know this computer, at the address of another one.
-    #[tokio::test]
-    async fn a_stranger_at_the_old_address_is_another_phone() {
-        let stranger = Agent::new(AgentConfig {
-            state_dir: temp_dir("stranger"),
-            name: "Stranger".into(),
+            state_dir: temp_dir(tag),
+            name: tag.into(),
             model: "test".into(),
             os: "test".into(),
             app_version: "0".into(),
@@ -705,11 +885,24 @@ mod tests {
         .unwrap();
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
-        let serving = stranger.clone();
+        let serving = agent.clone();
         tokio::spawn(async move { serving.serve(listener).await });
-        let mut store = Store::load(&temp_dir("host").join("host.json")).unwrap();
+        (agent, addr)
+    }
+
+    async fn pair_with(store: &mut Store, agent: &Agent, addr: SocketAddr) -> String {
+        let pin = agent.start_pairing();
+        Client::pair(&[addr], store, &pin).await.unwrap().close().await;
+        agent.agent_id()
+    }
+
+    fn scratch_store() -> Store {
+        Store::load(&temp_dir("host").join("host.json")).unwrap()
+    }
+
+    fn knows_nothing_of(id: &str, store: &mut Store) {
         store.data.agents.insert(
-            "mine".into(),
+            id.into(),
             PairedAgent {
                 name: "My Phone".into(),
                 key: Secret::random(),
@@ -717,14 +910,311 @@ mod tests {
                 paired_at_ms: 0,
             },
         );
-        let e = Client::connect(&[addr], &mut store).await.err().unwrap();
-        assert_eq!(attempt_kind(&e, Some("mine")), ConnectErrorKind::OtherPhone, "{e:#}");
-        assert_eq!(
-            attempt_kind(&e, Some(&stranger.agent_id())),
-            ConnectErrorKind::NotPaired,
-            "{e:#}"
+    }
+
+    /// The states the page was sent, without repeats.
+    type States = Arc<Mutex<Vec<String>>>;
+
+    /// The controller without its watchers: no mDNS, no adb, settings in memory only.
+    fn window(store: Store) -> (Arc<App>, States) {
+        let states = States::default();
+        let log = Arc::clone(&states);
+        let push = Arc::new(move |script: String| {
+            let Some(json) = script
+                .strip_prefix("window.onState&&window.onState(")
+                .and_then(|s| s.strip_suffix(");"))
+            else {
+                return;
+            };
+            let model: serde_json::Value = serde_json::from_str(json).unwrap();
+            let state = model["conn"]["state"].as_str().unwrap().to_string();
+            let mut log = lock(&log);
+            if log.last() != Some(&state) {
+                log.push(state);
+            }
+        });
+        let app = App::build(
+            tokio::runtime::Handle::current(),
+            push,
+            Arc::new(|| {}),
+            store,
+            Settings::default(),
         );
-        stranger.shutdown();
+        (app, states)
+    }
+
+    fn announce(app: &App, id: &str, addr: SocketAddr) {
+        *lock(&app.discovered) = vec![DiscoveredAgent {
+            agent_id: id.into(),
+            name: "Phone".into(),
+            addrs: vec![addr],
+            proto_version: None,
+        }];
+    }
+
+    async fn until(what: &str, done: impl Fn() -> bool) {
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while !done() {
+            assert!(Instant::now() < deadline, "no {what}");
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    }
+
+    fn state_of(app: &App) -> String {
+        lock(&app.model).conn.state.clone()
+    }
+
+    /// One close after the hello (a restarting bridge) keeps the window's connection loop
+    /// reconnecting, and its next attempt gets in with the same key.
+    #[tokio::test]
+    async fn one_close_after_the_hello_does_not_ask_for_pairing() {
+        let (agent, real) = phone_app("agent").await;
+        let mut store = scratch_store();
+        let id = pair_with(&mut store, &agent, real).await;
+        let (app, states) = window(store);
+
+        announce(&app, &id, common::closes_after_hello(&id).await);
+        app.connect(Target::Agent(id.clone()));
+        until("failed attempt", || state_of(&app) == "reconnecting").await;
+        assert_eq!(lock(&app.down).error, Some(ConnectErrorKind::ClosedAfterHello));
+        announce(&app, &id, real);
+        until("connection", || state_of(&app) == "connected").await;
+        assert_eq!(*lock(&states), ["connecting", "reconnecting", "connected"]);
+        app.disconnect();
+        agent.shutdown();
+    }
+
+    #[tokio::test]
+    async fn three_closes_in_a_row_stop_the_loop_at_needs_pairing() {
+        let mut store = scratch_store();
+        knows_nothing_of("mine", &mut store);
+        let (app, states) = window(store);
+        announce(&app, "mine", common::always_closes_after_hello("mine").await);
+        app.connect(Target::Agent("mine".into()));
+        until("needs pairing", || state_of(&app) == "needs_pair").await;
+        assert_eq!(*lock(&states), ["connecting", "reconnecting", "needs_pair"]);
+        until("end of the loop", || {
+            lock(&app.conn_task).as_ref().is_some_and(|t| t.is_finished())
+        })
+        .await;
+    }
+
+    /// Try now while an attempt is still under way: the page hears of it at once.
+    #[tokio::test]
+    async fn try_now_says_it_is_trying_during_an_attempt() {
+        let mut store = scratch_store();
+        knows_nothing_of("mine", &mut store);
+        let (app, _) = window(store);
+        announce(&app, "mine", common::closes_after_hello("mine").await);
+        app.connect(Target::Agent("mine".into()));
+        until("failed attempt", || state_of(&app) == "reconnecting").await;
+        // Accepts and never answers, so the next attempt hangs in its handshake.
+        let silent = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        announce(&app, "mine", silent.local_addr().unwrap());
+        let _held = silent.accept().await.unwrap();
+        assert_eq!(state_of(&app), "reconnecting");
+        app.handle(Request::Connect {
+            target: Target::Agent("mine".into()),
+        });
+        assert_eq!(state_of(&app), "connecting");
+        app.disconnect();
+    }
+
+    fn via(direct: &[SocketAddr], forward: Option<SocketAddr>) -> Paths {
+        Paths {
+            direct: direct.to_vec(),
+            forward,
+        }
+    }
+
+    async fn fails(store: &tokio::sync::Mutex<Store>, paths: &Paths, target: &str) -> Failed {
+        match connect_paths(store, paths, Some(target)).await {
+            Ok(c) => panic!("connected to {}", c.agent_id),
+            Err(failed) => failed,
+        }
+    }
+
+    /// Nothing listens there.
+    async fn closed_port() -> SocketAddr {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        listener.local_addr().unwrap()
+    }
+
+    /// A reinstalled phone app has a new id and says "not paired". On the network that is
+    /// another phone, which can be paired; through the linked phone's own forward it is the
+    /// target, and the pairing is lost.
+    #[tokio::test]
+    async fn a_reinstalled_phone_app_asks_for_pairing() {
+        let (reinstalled, addr) = phone_app("reinstalled").await;
+        let mut store = scratch_store();
+        knows_nothing_of("mine", &mut store);
+        let store = tokio::sync::Mutex::new(store);
+
+        let network = fails(&store, &via(&[addr], None), "mine").await;
+        assert_eq!(network.judged.kind, ConnectErrorKind::OtherPhone, "{:#}", network.error);
+        assert!(network.judged.stranger);
+        assert_eq!(network.answered_at, Some(addr));
+        assert_eq!(PairingGate::default().on_result(&network.judged.kind), Verdict::Retry);
+
+        // The old address answers, and the forward is asked as well.
+        for paths in [via(&[addr], Some(addr)), via(&[], Some(addr))] {
+            let failed = fails(&store, &paths, "mine").await;
+            assert_eq!(failed.judged.kind, ConnectErrorKind::NotPaired, "{:#}", failed.error);
+            assert!(!failed.judged.wrong_link);
+            assert_eq!(
+                PairingGate::default().on_result(&failed.judged.kind),
+                Verdict::NeedsPair
+            );
+        }
+        reinstalled.shutdown();
+    }
+
+    #[tokio::test]
+    async fn another_phone_at_the_old_address_does_not_hide_the_forward() {
+        let (mine, mine_at) = phone_app("mine").await;
+        let (other, other_at) = phone_app("other").await;
+        let mut store = scratch_store();
+        let id = pair_with(&mut store, &mine, mine_at).await;
+        pair_with(&mut store, &other, other_at).await;
+        let store = tokio::sync::Mutex::new(store);
+        let client = connect_paths(&store, &via(&[other_at], Some(mine_at)), Some(&id))
+            .await
+            .unwrap();
+        assert_eq!(client.agent_id, id);
+        client.close().await;
+        // With nothing behind the forward, that is what is said.
+        let closes = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let empty = closes.local_addr().unwrap();
+        tokio::spawn(async move {
+            use tokio::io::AsyncReadExt;
+            while let Ok((mut stream, _)) = closes.accept().await {
+                let _ = stream.read(&mut [0; 256]).await;
+            }
+        });
+        let failed = fails(&store, &via(&[closed_port().await], Some(empty)), &id).await;
+        assert_eq!(failed.judged.kind, ConnectErrorKind::ForwardEmpty, "{:#}", failed.error);
+        let failed = fails(&store, &via(&[closed_port().await], None), &id).await;
+        assert_eq!(failed.judged.kind, ConnectErrorKind::Refused, "{:#}", failed.error);
+        mine.shutdown();
+        other.shutdown();
+    }
+
+    #[tokio::test]
+    async fn a_link_whose_forward_reaches_another_paired_phone_is_dropped() {
+        let (other, other_at) = phone_app("other").await;
+        let mut store = scratch_store();
+        pair_with(&mut store, &other, other_at).await;
+        knows_nothing_of("mine", &mut store);
+        let (app, _) = window(store);
+        lock(&app.settings).agent_phones.insert("mine".into(), "WRONG".into());
+
+        // Another phone on the network says nothing about the link.
+        let failed = fails(&app.store, &via(&[other_at], None), "mine").await;
+        app.note_failure(Some("mine"), failed);
+        assert!(lock(&app.settings).agent_phones.contains_key("mine"));
+
+        let failed = fails(&app.store, &via(&[], Some(other_at)), "mine").await;
+        assert_eq!(failed.judged.kind, ConnectErrorKind::OtherPhone, "{:#}", failed.error);
+        app.note_failure(Some("mine"), failed);
+        assert!(!lock(&app.settings).agent_phones.contains_key("mine"));
+        other.shutdown();
+    }
+
+    #[tokio::test]
+    async fn a_saved_address_links_no_adb_phone() {
+        let (app, _) = window(scratch_store());
+        let mut phone = PhoneView::new("R28M303RHET".into());
+        phone.transports.push(TransportView {
+            serial: "192.168.1.108:5555".into(),
+            state: "device".into(),
+            network: true,
+            hint: None,
+        });
+        let seen = |online| AgentView {
+            agent_id: "agent".into(),
+            name: "Phone".into(),
+            addrs: vec!["192.168.1.108:47800".into()],
+            online,
+            paired: true,
+            link: AgentLink::default(),
+        };
+        // Off the network the card shows the saved address, which may be anyone's by now.
+        lock(&app.model).agents = vec![seen(false)];
+        app.link_by_address(std::slice::from_ref(&phone));
+        assert!(lock(&app.settings).agent_phones.is_empty());
+        lock(&app.model).agents = vec![seen(true)];
+        app.link_by_address(&[phone]);
+        assert_eq!(lock(&app.settings).agent_phones["agent"], "R28M303RHET");
+    }
+
+    #[test]
+    fn a_saved_adb_transport_that_is_gone_becomes_the_phone() {
+        let adb = || Target::Adb("192.168.1.108:42675".into());
+        let one = ["a".to_string()];
+        let two = ["a".to_string(), "b".to_string()];
+        assert_eq!(saved_target(adb(), false, None, &one), Target::Agent("a".into()));
+        assert_eq!(
+            saved_target(adb(), false, Some("b".into()), &two),
+            Target::Agent("b".into())
+        );
+        // No telling which phone it was, or it still works.
+        assert_eq!(saved_target(adb(), false, None, &two), adb());
+        assert_eq!(saved_target(adb(), false, None, &[]), adb());
+        assert_eq!(saved_target(adb(), true, Some("a".into()), &one), adb());
+        let typed = Target::Addr("phone.local".into());
+        assert_eq!(saved_target(typed.clone(), false, None, &one), typed);
+    }
+
+    #[tokio::test]
+    async fn the_target_of_0_1_0_is_migrated_at_start_up() {
+        let mut store = scratch_store();
+        knows_nothing_of("a", &mut store);
+        let (app, _) = window(store);
+        // A cable's serial also stays the way to the phone over adb.
+        let cable = Target::Adb("R28M303RHET".into());
+        assert_eq!(app.migrate_saved(cable).await, Target::Agent("a".into()));
+        assert_eq!(lock(&app.settings).agent_phones["a"], "R28M303RHET");
+
+        // With several paired phones, what adb knows about the transport decides.
+        knows_nothing_of("b", &mut *app.store.lock().await);
+        lock(&app.settings).agent_phones.insert("b".into(), "SECOND".into());
+        lock(&app.facts).insert(
+            "192.168.1.9:5555".into(),
+            PhoneFacts {
+                phone_serial: Some("SECOND".into()),
+                app_version: None,
+            },
+        );
+        let wifi = Target::Adb("192.168.1.9:5555".into());
+        assert_eq!(app.migrate_saved(wifi).await, Target::Agent("b".into()));
+    }
+
+    #[tokio::test]
+    async fn pairing_through_the_forward_moves_the_link() {
+        let (app, _) = window(scratch_store());
+        lock(&app.settings)
+            .agent_phones
+            .insert("old".into(), "R28M303RHET".into());
+        app.move_link("old", "new");
+        let links = lock(&app.settings).agent_phones.clone();
+        assert_eq!(links, BTreeMap::from([("new".into(), "R28M303RHET".into())]));
+    }
+
+    #[test]
+    fn a_bridge_turned_off_is_asked_once() {
+        let start = Instant::now();
+        let at = |secs| start + Duration::from_secs(secs);
+        let mut check = BridgeCheck::default();
+        let mut ask = |secs, state: &BridgeState| check.take_auto_start(at(secs), Some(start), state);
+        assert!(ask(5, &BridgeState::Off));
+        assert!(!ask(70, &BridgeState::Off));
+        assert!(!ask(700, &BridgeState::Off));
+        // Turned on again there, then killed.
+        let killed = BridgeState::Stopped(String::new());
+        assert!(ask(701, &killed));
+        assert!(!ask(702, &killed), "once a minute");
+        assert!(ask(761, &killed));
+        assert!(ask(900, &BridgeState::Off));
     }
 
     #[test]

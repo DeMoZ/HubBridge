@@ -1,5 +1,5 @@
-//! Whether an address is on this computer's local network: what macOS's Local Network
-//! permission covers.
+//! Whether an address is on a network this computer is on right now: what macOS's Local
+//! Network permission covers.
 
 use std::net::IpAddr;
 
@@ -26,26 +26,27 @@ impl Iface {
     }
 }
 
-/// A private (RFC 1918) or link-local address, or one in the subnet of an interface.
+/// Whether the address is in the subnet of one of these interfaces. A private range alone
+/// says nothing: an offline computer, or one on another network, has no route there either.
 pub fn is_local_lan(ip: IpAddr, ifaces: &[Iface]) -> bool {
-    if ip.is_loopback() || ip.is_unspecified() {
-        return false;
-    }
-    let reserved = match ip {
-        IpAddr::V4(v4) => v4.is_private() || v4.is_link_local(),
-        IpAddr::V6(v6) => v6.is_unicast_link_local(),
-    };
-    reserved || ifaces.iter().any(|i| !i.addr.is_loopback() && i.contains(ip))
+    !ip.is_loopback() && !ip.is_unspecified() && ifaces.iter().any(|i| !i.addr.is_loopback() && i.contains(ip))
 }
 
-/// The addresses of this computer's interfaces. Empty on Windows, where [`is_local_lan`]
-/// then knows the private and link-local ranges only.
+/// The addresses of this computer's interfaces. Empty on Windows, which has no Local
+/// Network permission to explain.
 #[cfg(not(unix))]
 pub fn local_ifaces() -> Vec<Iface> {
     Vec::new()
 }
 
-/// The addresses of this computer's interfaces.
+/// An interface that can carry traffic: switched on, and with its link.
+#[cfg(unix)]
+fn is_up(flags: u32) -> bool {
+    let needed = (libc::IFF_UP | libc::IFF_RUNNING) as u32;
+    flags & needed == needed
+}
+
+/// The addresses of this computer's interfaces that are up.
 #[cfg(unix)]
 pub fn local_ifaces() -> Vec<Iface> {
     use std::net::{Ipv4Addr, Ipv6Addr};
@@ -84,7 +85,7 @@ pub fn local_ifaces() -> Vec<Iface> {
         let mut next = list;
         while let Some(entry) = next.as_ref() {
             next = entry.ifa_next;
-            if entry.ifa_addr.is_null() {
+            if entry.ifa_addr.is_null() || !is_up(entry.ifa_flags) {
                 continue;
             }
             let family = i32::from((*entry.ifa_addr).sa_family);
@@ -106,13 +107,26 @@ mod tests {
     }
 
     #[test]
-    fn private_and_link_local_addresses_are_local() {
-        for a in ["192.168.1.108", "10.0.0.5", "172.16.0.1", "169.254.1.1", "fe80::1"] {
-            assert!(is_local_lan(ip(a), &[]), "{a}");
-        }
-        for a in ["8.8.8.8", "127.0.0.1", "::1", "0.0.0.0", "2001:4860:4860::8888"] {
+    fn a_private_range_alone_is_not_local() {
+        for a in [
+            "192.168.1.108",
+            "10.0.0.5",
+            "172.16.0.1",
+            "169.254.1.1",
+            "fe80::1",
+            "8.8.8.8",
+        ] {
             assert!(!is_local_lan(ip(a), &[]), "{a}");
         }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn only_an_interface_that_is_up_and_running_counts() {
+        assert!(is_up((libc::IFF_UP | libc::IFF_RUNNING) as u32));
+        assert!(!is_up(libc::IFF_UP as u32));
+        assert!(!is_up(libc::IFF_RUNNING as u32));
+        assert!(!is_up(0));
     }
 
     #[test]

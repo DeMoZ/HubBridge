@@ -52,6 +52,8 @@ class BridgeService : Service(), NativeAgent.Callbacks {
     /** Port, agent id and name of the announcement in LAN mode. */
     private var nsdInfo: Triple<Int, String, String>? = null
     private var nsdRegisteredAt = 0L
+    /** The Wi-Fi networks that were up when the announcement was made. */
+    private var announcedOn = AnnouncedNetworks<Network>(emptyList())
     private lateinit var mirrorOutput: MirrorOutput
     /** Connections opened for hosts, by device id. */
     private val connections = ConcurrentHashMap<Int, UsbDeviceConnection>()
@@ -141,6 +143,8 @@ class BridgeService : Service(), NativeAgent.Callbacks {
                 return START_NOT_STICKY
             }
         }
+        // Also when it was running already: "HubBridge is off" may have been shown since.
+        ResumeNotification.cancel(this)
         if (trigger == Trigger.PAIR) {
             pin = NativeAgent.startPairing()
         }
@@ -248,21 +252,33 @@ class BridgeService : Service(), NativeAgent.Callbacks {
     /**
      * An announcement made before Wi-Fi was up (at boot) or before it reconnected may never
      * reach the network, so it is made again for every Wi-Fi network that appears, at most
-     * once a second.
+     * once a second. Android also reports the networks that are up already, and those have
+     * the announcement.
      */
     private fun watchWifi() {
         if (wifiCallback != null) return
+        val connectivity = getSystemService(ConnectivityManager::class.java)
+        @Suppress("DEPRECATION")
+        val up = connectivity.allNetworks.filter {
+            connectivity.getNetworkCapabilities(it)?.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) == true
+        }
+        announcedOn = AnnouncedNetworks(up)
         val callback = object : ConnectivityManager.NetworkCallback() {
             override fun onAvailable(network: Network) {
                 main.post {
+                    if (!announcedOn.needsAnnouncement(network)) return@post
                     main.removeCallbacks(reregisterNsd)
                     val wait = nsdRegisteredAt + NSD_MIN_INTERVAL_MS - SystemClock.elapsedRealtime()
                     main.postDelayed(reregisterNsd, wait.coerceAtLeast(0))
                 }
             }
+
+            override fun onLost(network: Network) {
+                main.post { announcedOn.lost(network) }
+            }
         }
         val wifi = NetworkRequest.Builder().addTransportType(NetworkCapabilities.TRANSPORT_WIFI).build()
-        getSystemService(ConnectivityManager::class.java).registerNetworkCallback(wifi, callback)
+        connectivity.registerNetworkCallback(wifi, callback)
         wifiCallback = callback
     }
 

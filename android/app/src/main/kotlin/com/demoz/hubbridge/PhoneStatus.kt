@@ -52,6 +52,12 @@ object PhoneStatus {
         else -> Status(Status.Key.NOTHING_PAIRED)
     }
 
+    /**
+     * Whether the main button says Turn off. Also for a bridge that is on and not running:
+     * otherwise the user could not turn it off, and a boot would start it again.
+     */
+    fun offersTurnOff(on: Boolean, running: Boolean): Boolean = on || running
+
     /** Computers reach the phone over the network only while it has one. */
     fun warnsNoWifi(running: Boolean, lan: Boolean, hasNetwork: Boolean): Boolean = running && lan && !hasNetwork
 

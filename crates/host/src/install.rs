@@ -227,7 +227,10 @@ async fn finish(
     reinstalled: bool,
 ) -> Result<InstallReport> {
     let version = installed_version(&device.serial).await;
-    adb::allow_background(&device.serial).await;
+    // A start grants the background permissions itself.
+    if !opts.launch {
+        adb::allow_background(&device.serial).await;
+    }
     let mut bridge_started = false;
     let mut launched = false;
     if opts.launch {

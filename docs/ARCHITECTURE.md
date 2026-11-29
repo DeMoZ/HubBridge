@@ -152,7 +152,12 @@ Java `UsbDeviceConnection` API does not offer at all, without a JNI hop per pack
   `ip:port` transport at the phone's Wi-Fi address. Each attempt tries the mDNS addresses (IPv4
   first), then the last non-loopback address, then a fresh `adb forward` through the linked phone's
   ready transport (last, because a forward accepts a connection even with nothing behind it).
-  Another phone answering at an address is a failed attempt, never a lost pairing. "Needs pairing"
+  Another phone answering at a network address is a failed attempt, never a lost pairing, and the
+  forward is still tried; while mDNS does not see the target, an unpaired one there is offered for
+  pairing. Through the linked phone's own forward, an unpaired id is the target with a reinstalled
+  app ("needs pairing"), and another paired phone drops the link. The address guess uses only the
+  addresses mDNS gives now. A saved adb target whose transport is not ready at start-up becomes the
+  linked or the only paired phone. "Needs pairing"
   comes from an explicit "not paired" or an unknown id from the target, or from the 3-close rule:
   three attempts in a row closed after the hello. The wait between attempts (1 to 10 s) ends early
   when mDNS reports the target or adb gets a ready transport of it (after an unanswered attempt the
@@ -161,7 +166,7 @@ Java `UsbDeviceConnection` API does not offer at all, without a JNI hop per pack
   resets the backoff and the count instead of restarting the loop. While the window has been without
   its phone for 5 s and adb has it with the app installed, it reads the bridge's state (at most every
   6 s) and sends an automatic start at most once a minute; the phone ignores it when turned off
-  there. A connected window sends none of these commands. `advise` is a pure function from these
+  there, so a bridge seen off gets only one. A connected window sends none of these commands. `advise` is a pure function from these
   facts to one cause and at most one button (`ConnView.advice`, shown after 3 s; the raw error is
   `ConnView.detail`); the page translates the keys `phone_not_seen`, `phone_answers_fails`,
   `bridge_not_running`, `bridge_off`, `not_installed`, `local_network`, `pairing_lost`,

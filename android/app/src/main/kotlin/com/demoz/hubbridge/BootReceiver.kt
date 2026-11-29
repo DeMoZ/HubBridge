@@ -20,7 +20,8 @@ class BootReceiver : BroadcastReceiver() {
             Intent.ACTION_MY_PACKAGE_REPLACED -> Trigger.PACKAGE_REPLACED
             else -> return
         }
-        if (!StartRules.decide(trigger, BridgePrefs(context).load()).start) return
+        val decision = StartRules.decide(trigger, BridgePrefs(context).load())
+        if (!StartRules.receiverActs(decision, BridgeService.isRunning)) return
         // Shown first, so that a refused start is never silent; the service removes it once it runs.
         ResumeNotification.show(context, context.getString(R.string.resume_tap))
         try {
@@ -40,8 +41,10 @@ object ResumeNotification {
 
     fun show(context: Context, text: String) {
         val manager = context.getSystemService(NotificationManager::class.java)
+        // Low: no sound. It is shown at every boot and update until the bridge runs, and
+        // again after every failed start. Android lets an app lower an existing channel.
         manager.createNotificationChannel(
-            NotificationChannel(CHANNEL, context.getString(R.string.channel_resume), NotificationManager.IMPORTANCE_DEFAULT)
+            NotificationChannel(CHANNEL, context.getString(R.string.channel_resume), NotificationManager.IMPORTANCE_LOW)
         )
         val resume = PendingIntent.getForegroundService(
             context,
@@ -57,6 +60,7 @@ object ResumeNotification {
                 .setContentText(text)
                 .setContentIntent(resume)
                 .setAutoCancel(true)
+                .setOnlyAlertOnce(true)
                 .build(),
         )
     }

@@ -6,7 +6,7 @@
     <string name="status_off">HubBridge is off: computers can\'t connect.</string>
     <string name="status_starting">HubBridge is starting…</string>
     <string name="status_port_busy">HubBridge can\'t start: port %1$s is busy.</string>
-    <string name="status_start_refused">Android did not let HubBridge start. Press Turn on.</string>
+    <string name="status_start_refused">Android did not let HubBridge start. Tap its notification to try again.</string>
     <string name="status_pairing">Pairing: type the PIN below on your computer.</string>
     <string name="status_connected">HubBridge is on. Connected to %1$s.</string>
     <string name="status_waiting">HubBridge is on and waiting for %1$s. It connects by itself.</string>

@@ -28,9 +28,9 @@ use mirroring::{DisplaysView, MirrorSlot, MirrorView};
 mod phone;
 #[cfg(test)]
 pub use phone::ADVICE_KEYS;
-use phone::{AdviceView, OtherPhone, PairingGate, PathStep, Verdict};
+use phone::{AdviceView, PairingGate, PathStep, Verdict};
 mod reconnect;
-use reconnect::{BridgeCheck, Down, LinkMemory, Restore};
+use reconnect::{BridgeCheck, Down, LinkMemory, Paths, Restore, connect_paths};
 
 /// Sends a script to the page (the window lives on the main thread).
 pub type Push = Arc<dyn Fn(String) + Send + Sync>;
@@ -482,6 +482,9 @@ struct Settings {
     /// Version the automatic check does not offer again.
     #[serde(default)]
     skipped_version: String,
+    /// Where these settings are saved; none for settings that are only in memory.
+    #[serde(skip)]
+    file: Option<PathBuf>,
 }
 
 fn yes() -> bool {
@@ -497,6 +500,7 @@ impl Default for Settings {
             auto_update: true,
             last_update_check: 0,
             skipped_version: String::new(),
+            file: None,
         }
     }
 }
@@ -582,14 +586,17 @@ fn settings_path() -> Option<PathBuf> {
 
 impl Settings {
     fn load() -> Self {
-        settings_path()
+        let file = settings_path();
+        let settings: Settings = file
+            .as_ref()
             .and_then(|p| std::fs::read(p).ok())
             .and_then(|b| serde_json::from_slice(&b).ok())
-            .unwrap_or_default()
+            .unwrap_or_default();
+        Settings { file, ..settings }
     }
 
     fn save(&self) {
-        if let Some(p) = settings_path() {
+        if let Some(p) = &self.file {
             if let Some(d) = p.parent() {
                 let _ = std::fs::create_dir_all(d);
             }
@@ -697,7 +704,13 @@ fn short(e: &anyhow::Error) -> String {
 impl App {
     pub fn new(rt: tokio::runtime::Handle, push: Push, exit: Exit) -> Result<Arc<App>> {
         let store = Store::load_default()?;
-        let settings = Settings::load();
+        let app = App::build(rt, push, exit, store, Settings::load());
+        app.start_background();
+        Ok(app)
+    }
+
+    /// The controller without its watchers (mDNS, adb, updates, the automatic connect).
+    fn build(rt: tokio::runtime::Handle, push: Push, exit: Exit, store: Store, settings: Settings) -> Arc<App> {
         let target = update::install_target();
         let update_view = UpdateView {
             can_update: target.is_some(),
@@ -743,8 +756,7 @@ impl App {
             restores: Mutex::new(HashMap::new()),
         });
         lock(&app.model).conn.state = "idle".into();
-        app.start_background();
-        Ok(app)
+        app
     }
 
     // --- pushing to the page -------------------------------------------------------------
@@ -874,7 +886,7 @@ impl App {
         }
         let last = lock(&self.settings).last_target.clone();
         let target = match last {
-            Some(t) => Some(t),
+            Some(t) => Some(self.migrate_saved(t).await),
             None => {
                 let store = self.store.lock().await;
                 (store.data.agents.len() == 1).then(|| Target::Agent(store.data.agents.keys().next().cloned().unwrap()))
@@ -1593,10 +1605,15 @@ impl App {
             if pin.len() != 6 || !pin.chars().all(|c| c.is_ascii_digit()) {
                 bail!("the PIN is 6 digits");
             }
-            let addrs = self.resolve(&target).await?;
+            let paths = self.paths(&target).await?;
             let mut store = self.store.lock().await;
-            let client = Client::pair(&addrs, &mut store, &pin).await?;
+            let client = Client::pair(&paths.all(), &mut store, &pin).await?;
             drop(store);
+            if let Target::Agent(old) = &target
+                && paths.forward == Some(client.addr)
+            {
+                self.move_link(old, &client.agent_id);
+            }
             let (id, name) = (client.agent_id.clone(), client.agent_name.clone());
             client.close().await;
             Ok((id, name))
@@ -1625,12 +1642,13 @@ impl App {
         }
     }
 
-    async fn resolve(&self, target: &Target) -> Result<Vec<SocketAddr>> {
-        match target {
-            Target::Adb(serial) => Ok(vec![adb::forward(Some(serial), DEFAULT_PORT).await?]),
+    /// Where an attempt looks for the target.
+    async fn paths(&self, target: &Target) -> Result<Paths> {
+        let direct = match target {
+            Target::Adb(serial) => vec![adb::forward(Some(serial), DEFAULT_PORT).await?],
             Target::Addr(a) => {
                 let store = self.store.lock().await;
-                hubbridge_host::resolve(Some(a), &store).await
+                hubbridge_host::resolve(Some(a), &store).await?
             }
             Target::Agent(id) => {
                 let mdns: Vec<SocketAddr> = lock(&self.discovered)
@@ -1644,25 +1662,28 @@ impl App {
                     saved_lan_addr(agent.and_then(|a| a.last_addr.as_deref()))
                 };
                 let adb_serial = self.linked_serial(id);
-                let mut addrs = Vec::new();
+                let mut paths = Paths::default();
                 for step in phone::connect_plan(&mdns, last, adb_serial.as_deref()) {
                     match step {
-                        PathStep::Addr(a) => addrs.push(a),
+                        PathStep::Addr(a) => paths.direct.push(a),
                         PathStep::Forward(serial) => match adb::forward(Some(&serial), DEFAULT_PORT).await {
-                            Ok(a) => addrs.push(a),
+                            Ok(a) => paths.forward = Some(a),
                             // The other paths still get their try.
-                            Err(e) if !addrs.is_empty() => tracing::debug!("adb forward through {serial}: {e:#}"),
+                            Err(e) if !paths.direct.is_empty() => {
+                                tracing::debug!("adb forward through {serial}: {e:#}")
+                            }
                             Err(e) => return Err(e),
                         },
                     }
                 }
-                if addrs.is_empty() {
+                if paths.direct.is_empty() && paths.forward.is_none() {
                     let why = "the phone is not on the network (is the HubBridge app started?)";
                     return Err(NotFound(why.into()).into());
                 }
-                Ok(addrs)
+                return Ok(paths);
             }
-        }
+        };
+        Ok(Paths { direct, forward: None })
     }
 
     async fn target_label(&self, target: &Target) -> String {
@@ -1772,40 +1793,30 @@ impl App {
                 Target::Agent(id) => Some(id.clone()),
                 _ => None,
             };
-            let res = async {
-                let addrs = self.resolve(&target).await?;
-                let client = {
-                    let mut store = self.store.lock().await;
-                    Client::connect(&addrs, &mut store).await?
-                };
-                if target_id.as_ref().is_some_and(|id| *id != client.agent_id) {
-                    let addr = client.addr;
-                    client.close().await;
-                    return Err(OtherPhone { addr }.into());
-                }
-                Ok::<_, anyhow::Error>(client)
-            }
-            .await;
+            let res = match self.paths(&target).await {
+                Ok(paths) => connect_paths(&self.store, &paths, target_id.as_deref()).await,
+                Err(e) => Err(self.judge_failure(e, target_id.as_deref()).await),
+            };
             let client = match res {
                 Ok(c) => Arc::new(c),
-                Err(e) => {
-                    let kind = phone::attempt_kind(&e, target_id.as_deref());
-                    let verdict = gate.on_result(&kind);
+                Err(failed) => {
+                    let verdict = gate.on_result(&failed.judged.kind);
                     if let Some(id) = &target_id {
-                        self.doubt_mdns(id, &kind);
+                        self.doubt_mdns(id, &failed.judged.kind);
                     }
-                    lock(&self.down).error = Some(kind);
+                    let why = short(&failed.error);
+                    self.note_failure(target_id.as_deref(), failed);
                     first = false;
                     if verdict == Verdict::NeedsPair {
                         self.update(|m| {
                             m.conn.state = "needs_pair".into();
-                            m.conn.error = Some(short(&e));
+                            m.conn.error = Some(why);
                         });
                         return;
                     }
                     self.update(|m| {
                         m.conn.state = "reconnecting".into();
-                        m.conn.error = Some(short(&e));
+                        m.conn.error = Some(why);
                     });
                     phone::wait_retry(&self.wake, backoff).await;
                     backoff = (backoff * 2).min(Duration::from_secs(10));
@@ -2010,6 +2021,7 @@ mod tests {
             auto_update: false,
             last_update_check: 1_700_000_000,
             skipped_version: "0.2.0".into(),
+            file: None,
         };
         let back: Settings = serde_json::from_slice(&serde_json::to_vec_pretty(&s).unwrap()).unwrap();
         assert_eq!(back, s);
