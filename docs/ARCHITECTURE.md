@@ -151,7 +151,9 @@ Java `UsbDeviceConnection` API does not offer at all, without a JNI hop per pack
   Another phone answering at an address is a failed attempt, never a lost pairing. "Needs pairing"
   comes from an explicit "not paired" or an unknown id from the target, or from the 3-close rule:
   three attempts in a row closed after the hello. The wait between attempts (1 to 10 s) ends early
-  when mDNS reports the target or adb gets a ready transport of it; Connect for the current target
+  when mDNS reports the target or adb gets a ready transport of it (after an unanswered attempt the
+  phone's mDNS record is re-verified, so a phone that vanished stops counting as seen and its
+  return is reported again); Connect for the current target
   resets the backoff and the count instead of restarting the loop. While the window has been without
   its phone for 5 s and adb has it with the app installed, it reads the bridge's state (at most every
   6 s) and sends an automatic start at most once a minute; the phone ignores it when turned off

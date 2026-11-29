@@ -322,6 +322,13 @@ things notify it:
   aborting the task, so a press never cuts an attempt that is about to succeed. It also triggers a
   non-automatic `start_bridge` when adb has the phone and the bridge isn't `Running`, per the spec's "Try now".
 
+Added in implementation (task 5.4): mdns-sd sends no event for an announcement identical to a record it still
+caches (PTR TTL 4500 s), so a phone that vanished without a goodbye and came back at the same address would not
+wake the loop, and would count as "seen" all along (`phone_answers_fails` instead of `phone_not_seen`). After
+an attempt that got no answer from the phone (`Refused`, `TimedOut`, `NoRoute`, `ForwardEmpty`, `Other`) the
+window calls `Browser::verify` (`ServiceDaemon::verify`, RFC 6762 §10.4, 3 s): a record nobody answers for is
+dropped, and its return is a change again. The last Wi-Fi address is still tried either way.
+
 ### D11. Phone screen and notification (stage 2)
 
 `MainActivity` keeps its code-built layout:

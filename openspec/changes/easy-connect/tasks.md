@@ -297,13 +297,20 @@ Rules for every task:
     (`HUBBRIDGE_DEV_SCRIPT` with `window.onState({...})` in a block) shows "Your phones" and no `.steps`
     element. Read the result back through `window.ipc.postMessage` (memory: values land in stderr as `bad
     message from the window`).
-- [ ] 5.4 Simulator check of the whole stage-1 window path without a phone.
+- [x] 5.4 Simulator check of the whole stage-1 window path without a phone.
   - Run `hubbridge-agent-sim --pin 123456 --listen 0.0.0.0:<free port>` with a scratch `HUBBRIDGE_HOME` /
     `--state-dir`, pair the dev window (`cargo run -p hubbridge-desktop` with that `HUBBRIDGE_HOME`), stop the
     sim, wait 10 s, start it again on the same port.
   - Verify by dev-script reads: the state goes "reconnecting" with `advice.key = phone_not_seen` after ≥ 3 s,
     then "connected" within 2 s of the sim's mDNS announcement, and never `needs_pair`. Record the timings in
     the task note.
+  - Note (2026-11-30, sim announced as `SimPhone54` on this Mac, port 47811, scratch dirs):
+    - First run, before the mDNS fix: the advice was `phone_answers_fails` (the stopped sim stayed in the
+      mDNS cache) and the reconnect waited for the backoff, 5.0 s (10 s down) and 10.0 s (25 s down) after
+      the sim was back. mdns-sd reports nothing for an announcement identical to a cached record.
+    - With `Browser::verify` (design.md D10): down 10 s: `phone_not_seen` 3.0 s after the stop, connected
+      1.00 s after the sim was listening and announcing. Down 30 s: `phone_not_seen` after 3.0 s, connected
+      0.78 s after. `needs_pair` never appeared.
 
 ## 6. Stage 1 on the real phone
 

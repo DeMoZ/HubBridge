@@ -64,6 +64,16 @@ fn target_phone<'a>(
     }
 }
 
+/// Whether a failed attempt may mean that the phone is not there any more. An answer in
+/// the HubBridge protocol proves it is.
+fn nobody_answered(kind: &ConnectErrorKind) -> bool {
+    use ConnectErrorKind as Kind;
+    matches!(
+        kind,
+        Kind::Refused | Kind::TimedOut | Kind::NoRoute(_) | Kind::ForwardEmpty | Kind::Other
+    )
+}
+
 /// The toast after an install: what is left for the user to do.
 fn install_toast_key(bridge_started: bool, paired_with_phone: bool) -> &'static str {
     match (bridge_started, paired_with_phone) {
@@ -256,6 +266,15 @@ impl App {
         };
         if lock(&self.discovered).iter().any(|a| a.agent_id == waiting_for) {
             self.wake.notify_one();
+        }
+    }
+
+    /// After an attempt nobody answered: is the phone's mDNS record still true?
+    pub(super) fn doubt_mdns(&self, agent_id: &str, kind: &ConnectErrorKind) {
+        if nobody_answered(kind)
+            && let Some(browser) = lock(&self.browser).as_ref()
+        {
+            browser.verify(agent_id);
         }
     }
 
@@ -595,6 +614,15 @@ mod tests {
             Some("R28M303RHET")
         );
         assert_eq!(found(Target::Addr("192.168.1.108".into())), None);
+    }
+
+    #[test]
+    fn only_an_unanswered_attempt_doubts_the_mdns_record() {
+        assert!(nobody_answered(&ConnectErrorKind::Refused));
+        assert!(nobody_answered(&ConnectErrorKind::TimedOut));
+        assert!(!nobody_answered(&ConnectErrorKind::ClosedAfterHello));
+        assert!(!nobody_answered(&ConnectErrorKind::NotPaired));
+        assert!(!nobody_answered(&ConnectErrorKind::Version { phone_older: true }));
     }
 
     #[test]

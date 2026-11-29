@@ -1774,6 +1774,9 @@ impl App {
                 Err(e) => {
                     let kind = phone::attempt_kind(&e, target_id.as_deref());
                     let verdict = gate.on_result(&kind);
+                    if let Some(id) = &target_id {
+                        self.doubt_mdns(id, &kind);
+                    }
                     lock(&self.down).error = Some(kind);
                     first = false;
                     if verdict == Verdict::NeedsPair {
