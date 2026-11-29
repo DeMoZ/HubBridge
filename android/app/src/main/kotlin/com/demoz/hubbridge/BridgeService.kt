@@ -15,18 +15,26 @@ import android.content.pm.ServiceInfo
 import android.content.res.Configuration
 import android.hardware.usb.UsbDeviceConnection
 import android.hardware.usb.UsbManager
+import android.net.ConnectivityManager
+import android.net.Network
+import android.net.NetworkCapabilities
+import android.net.NetworkRequest
 import android.net.wifi.WifiManager
 import android.os.Build
 import android.os.Handler
 import android.os.IBinder
 import android.os.Looper
 import android.os.PowerManager
+import android.os.SystemClock
 import android.provider.Settings
 import android.util.Log
 import org.json.JSONObject
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.CopyOnWriteArraySet
 import java.util.concurrent.Executors
+
+/** Why the bridge is not running although it was asked to. */
+enum class ErrorKind { PORT_BUSY, START_REFUSED }
 
 /**
  * Foreground service that keeps the bridge alive with the screen off: runs the native
@@ -43,6 +51,10 @@ class BridgeService : Service(), NativeAgent.Callbacks {
     private var wakeLock: PowerManager.WakeLock? = null
     private var wifiLock: WifiManager.WifiLock? = null
     private var running = false
+    private var wifiCallback: ConnectivityManager.NetworkCallback? = null
+    /** Port, agent id and name of the announcement in LAN mode. */
+    private var nsdInfo: Triple<Int, String, String>? = null
+    private var nsdRegisteredAt = 0L
     private lateinit var mirrorOutput: MirrorOutput
     /** Connections opened for hosts, by device id. */
     private val connections = ConcurrentHashMap<Int, UsbDeviceConnection>()
@@ -96,37 +108,89 @@ class BridgeService : Service(), NativeAgent.Callbacks {
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
-        when (intent?.action) {
-            ACTION_STOP -> {
+        if (intent?.action == ACTION_RESCAN) {
+            if (running) {
+                pushDevices()
+                return START_STICKY
+            }
+            return stopUnused()
+        }
+        val trigger = triggerOf(intent) ?: return if (running) START_STICKY else stopUnused()
+        val prefs = BridgePrefs(this)
+        val mode = intent?.takeIf { it.hasExtra(EXTRA_LAN) }?.getBooleanExtra(EXTRA_LAN, true)
+        val decision = StartRules.decide(trigger, prefs.load(), mode)
+        prefs.save(decision.saved)
+        if (decision.stop) {
+            lastError = ""
+            lastErrorKind = null
+            ResumeNotification.cancel(this)
+            stopSelf()
+            return START_NOT_STICKY
+        }
+        if (!decision.start) {
+            if (running) return START_STICKY
+            // A sticky restart (a null intent) owes Android no notification; every other
+            // way in here started a foreground service, which has to show one.
+            if (intent == null) {
                 stopSelf()
                 return START_NOT_STICKY
             }
-            ACTION_PAIR -> {
-                startForegroundNow()
-                if (!running) startAgent(intent.getBooleanExtra(EXTRA_LAN, true))
-                pin = NativeAgent.startPairing()
-                notifyChanged()
-            }
-            ACTION_RESCAN -> pushDevices()
-            else -> {
-                startForegroundNow()
-                val lan = intent?.getBooleanExtra(EXTRA_LAN, true) ?: true
-                if (!running || lan != lanMode) startAgent(lan)
+            return stopUnused()
+        }
+        if (!startForegroundNow()) return START_NOT_STICKY
+        if (!running || decision.saved.lan != lanMode) {
+            if (!startAgent(decision.saved.lan)) {
+                stopSelf()
+                return START_NOT_STICKY
             }
         }
+        if (trigger == Trigger.PAIR) {
+            pin = NativeAgent.startPairing()
+        }
+        notifyChanged()
         return START_STICKY
     }
 
-    private fun startForegroundNow() {
-        val n = buildNotification()
-        if (Build.VERSION.SDK_INT >= 29) {
-            startForeground(NOTIFICATION_ID, n, ServiceInfo.FOREGROUND_SERVICE_TYPE_CONNECTED_DEVICE)
-        } else {
-            startForeground(NOTIFICATION_ID, n)
+    /** A null intent is Android restarting the sticky service. */
+    private fun triggerOf(intent: Intent?): Trigger? {
+        if (intent == null) return Trigger.STICKY_RESTART
+        return when (intent.action) {
+            ACTION_START -> Trigger.USER_ON
+            ACTION_STOP -> Trigger.USER_OFF
+            ACTION_PAIR -> Trigger.PAIR
+            ACTION_RESUME -> Trigger.RESUME_TAP
+            ACTION_TRIGGER -> Trigger.entries.firstOrNull { it.name == intent.getStringExtra(EXTRA_TRIGGER) }
+            else -> null
         }
     }
 
-    private fun startAgent(lan: Boolean) {
+    /** Ends a start that has nothing to do, after the notification Android asks for. */
+    private fun stopUnused(): Int {
+        if (startForegroundNow()) stopSelf()
+        return START_NOT_STICKY
+    }
+
+    /** False when Android refused: the service is stopped and the way back is shown. */
+    private fun startForegroundNow(): Boolean {
+        val n = buildNotification()
+        try {
+            if (Build.VERSION.SDK_INT >= 29) {
+                startForeground(NOTIFICATION_ID, n, ServiceInfo.FOREGROUND_SERVICE_TYPE_CONNECTED_DEVICE)
+            } else {
+                startForeground(NOTIFICATION_ID, n)
+            }
+            return true
+        } catch (e: RuntimeException) {
+            // ForegroundServiceStartNotAllowedException (an IllegalStateException) or SecurityException.
+            if (e !is IllegalStateException && e !is SecurityException) throw e
+            startRefused(this, e)
+            stopSelf()
+            return false
+        }
+    }
+
+    /** False when the agent could not start: the reason is kept and shown. */
+    private fun startAgent(lan: Boolean): Boolean {
         val name = Settings.Global.getString(contentResolver, Settings.Global.DEVICE_NAME)?.trim()?.ifEmpty { null } ?: Build.MODEL
         val version = try {
             packageManager.getPackageInfo(packageName, 0).versionName ?: "?"
@@ -149,11 +213,15 @@ class BridgeService : Service(), NativeAgent.Callbacks {
         lanMode = lan
         pin = ""
         if (!running) {
-            lastError = "Cannot start the agent on port $PORT (see logcat, tag HubBridge)"
+            lastError = "Cannot start the agent on port $PORT: is the port busy? (see logcat, tag HubBridge)"
+            lastErrorKind = ErrorKind.PORT_BUSY
+            ResumeNotification.show(this, "Port $PORT is busy. Tap to try again")
             notifyChanged()
-            return
+            return false
         }
         lastError = ""
+        lastErrorKind = null
+        ResumeNotification.cancel(this)
         acquireLocks()
         pushDevices()
         displayWatcher.start()
@@ -161,11 +229,50 @@ class BridgeService : Service(), NativeAgent.Callbacks {
         NativeAgent.setPhoneLocked(!power.isInteractive || isLocked())
         if (lan) {
             val id = try { JSONObject(NativeAgent.status()).getString("agent_id") } catch (_: Exception) { "" }
-            nsd.register(p, id, name)
+            nsdInfo = Triple(p, id, name)
+            registerNsd()
+            watchWifi()
         } else {
+            unwatchWifi()
             nsd.unregister()
         }
         notifyChanged()
+        return true
+    }
+
+    private fun registerNsd() {
+        val (p, id, name) = nsdInfo ?: return
+        nsdRegisteredAt = SystemClock.elapsedRealtime()
+        nsd.register(p, id, name)
+    }
+
+    private val reregisterNsd = Runnable { if (running && lanMode) registerNsd() }
+
+    /**
+     * An announcement made before Wi-Fi was up (at boot) or before it reconnected may never
+     * reach the network, so it is made again for every Wi-Fi network that appears, at most
+     * once a second.
+     */
+    private fun watchWifi() {
+        if (wifiCallback != null) return
+        val callback = object : ConnectivityManager.NetworkCallback() {
+            override fun onAvailable(network: Network) {
+                main.post {
+                    main.removeCallbacks(reregisterNsd)
+                    val wait = nsdRegisteredAt + NSD_MIN_INTERVAL_MS - SystemClock.elapsedRealtime()
+                    main.postDelayed(reregisterNsd, wait.coerceAtLeast(0))
+                }
+            }
+        }
+        val wifi = NetworkRequest.Builder().addTransportType(NetworkCapabilities.TRANSPORT_WIFI).build()
+        getSystemService(ConnectivityManager::class.java).registerNetworkCallback(wifi, callback)
+        wifiCallback = callback
+    }
+
+    private fun unwatchWifi() {
+        wifiCallback?.let { getSystemService(ConnectivityManager::class.java).unregisterNetworkCallback(it) }
+        wifiCallback = null
+        main.removeCallbacks(reregisterNsd)
     }
 
     /** Samsung DeX can change the configuration without a display event. */
@@ -308,6 +415,7 @@ class BridgeService : Service(), NativeAgent.Callbacks {
         running = false
         displayWatcher.stop()
         mirrorOutput.stopAll()
+        unwatchWifi()
         unregisterReceiver(screenReceiver)
         unregisterReceiver(usbReceiver)
         for (c in connections.values) c.close()
@@ -332,7 +440,12 @@ class BridgeService : Service(), NativeAgent.Callbacks {
         const val ACTION_PAIR = "com.demoz.hubbridge.PAIR"
         const val ACTION_RESCAN = "com.demoz.hubbridge.RESCAN"
         const val ACTION_USB_PERMISSION = "com.demoz.hubbridge.USB_PERMISSION"
+        const val ACTION_RESUME = "com.demoz.hubbridge.RESUME"
+        /** A start asked for by the system or by a computer; [EXTRA_TRIGGER] names which. */
+        const val ACTION_TRIGGER = "com.demoz.hubbridge.TRIGGER"
         const val EXTRA_LAN = "lan"
+        const val EXTRA_TRIGGER = "trigger"
+        private const val NSD_MIN_INTERVAL_MS = 1000L
 
         @Volatile var instance: BridgeService? = null
             private set
@@ -344,6 +457,17 @@ class BridgeService : Service(), NativeAgent.Callbacks {
             private set
         @Volatile var lastError: String = ""
             private set
+        @Volatile var lastErrorKind: ErrorKind? = null
+            private set
+
+        /** Android did not let the service start: keep the reason and show the way back. */
+        fun startRefused(context: Context, e: Exception) {
+            Log.w(TAG, "Android refused to start the bridge", e)
+            lastError = "Android did not let HubBridge start: ${e.message}"
+            lastErrorKind = ErrorKind.START_REFUSED
+            ResumeNotification.show(context, "Tap to turn it on")
+            for (l in listeners) l()
+        }
 
         /** UI listeners, called on the main thread. */
         val listeners = CopyOnWriteArraySet<() -> Unit>()
@@ -364,9 +488,18 @@ class BridgeService : Service(), NativeAgent.Callbacks {
             return (0 until all.length()).map { all.getJSONObject(it) }
         }
 
-        fun send(context: Context, action: String, lan: Boolean = lanMode) {
-            val i = Intent(context, BridgeService::class.java).setAction(action).putExtra(EXTRA_LAN, lan)
+        /** [lan] goes with [ACTION_START] only: every other action keeps the saved mode. */
+        fun send(context: Context, action: String, lan: Boolean? = null) {
+            val i = Intent(context, BridgeService::class.java).setAction(action)
+            if (lan != null) i.putExtra(EXTRA_LAN, lan)
             if (action == ACTION_STOP) context.startService(i) else context.startForegroundService(i)
+        }
+
+        /** [send] for a [Trigger] that has no action of its own. */
+        fun triggerIntent(context: Context, trigger: Trigger, lan: Boolean? = null): Intent {
+            val i = Intent(context, BridgeService::class.java).setAction(ACTION_TRIGGER)
+            if (lan != null) i.putExtra(EXTRA_LAN, lan)
+            return i.putExtra(EXTRA_TRIGGER, trigger.name)
         }
     }
 }

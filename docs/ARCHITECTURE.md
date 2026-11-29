@@ -44,13 +44,27 @@ flowchart LR
 
 | Part | Language | Job |
 |---|---|---|
-| `MainActivity` | Kotlin | Start/stop, Wi-Fi+ADB or ADB-only mode, PIN for pairing, device list, paired computers. Receives `USB_DEVICE_ATTACHED` so the user can tick "always open HubBridge" (persistent per-device permission). |
-| `BridgeService` | Kotlin | Foreground service of type `connectedDevice` with an ongoing notification. Holds a partial wake lock and a `WIFI_MODE_FULL_LOW_LATENCY` lock, registers `_hubbridge._tcp` with `NsdManager`, listens for attach/detach/permission broadcasts, asks for USB permission when a host requests it. |
+| `MainActivity` | Kotlin | Start/stop (which saves the choice), Wi-Fi+ADB or ADB-only mode, PIN for pairing, device list, paired computers. Receives `USB_DEVICE_ATTACHED` so the user can tick "always open HubBridge" (persistent per-device permission). |
+| `StartRules`, `BridgePrefs` | Kotlin | The saved choice (on/off and mode, `SharedPreferences("bridge")`, default off with Wi-Fi/LAN) kept apart from whether the bridge runs. Every start and stop goes through the pure `StartRules.decide` (JVM tests): a boot, an app update, a sticky restart and an automatic start from a computer start only when the choice is on and never change it; only the user's actions and a requested start or stop from a computer do. |
+| `BootReceiver` | Kotlin | `BOOT_COMPLETED` (after the first unlock) and `MY_PACKAGE_REPLACED`, nothing else: starts the service when the choice is on. It first posts "HubBridge is off: tap to turn it on" on its own channel; the service removes it once the agent runs, so a refused start (or a busy port) is never silent. |
+| `ControlActivity`, `StatusProvider` | Kotlin | The adb entry points, guarded by `android.permission.DUMP` (the shell user and the system only). The activity has no UI and never opens a pairing window; the provider is read-only and returns one row `on, lan, running, port, error` (no secrets). |
+| `BridgeService` | Kotlin | Foreground service of type `connectedDevice` with an ongoing notification; `START_STICKY`, restarted in the saved mode. Holds a partial wake lock and a `WIFI_MODE_FULL_LOW_LATENCY` lock, registers `_hubbridge._tcp` with `NsdManager` and registers it again for every Wi-Fi network that appears (at most once a second), listens for attach/detach/permission broadcasts, asks for USB permission when a host requests it. |
 | `DisplayWatcher` | Kotlin | Presentation displays (monitors on the USB-C port or hub) and the Samsung DeX flag as JSON, on every `DisplayListener` event. |
 | `MirrorOutput`, `MirrorPresentation`, `MirrorDecoder` | Kotlin | The video output of a mirror: a `Presentation` on the monitor opened by the service (needs DeX off) with a surface of the stream's shape between black bars, and a `MediaCodec` H.264 decoder in low-latency mode rendering the newest picture. A window that Android cancels while the monitor is still there (a mode change) is opened again, with a new decoder, a limited number of times. Start refusals, lost surfaces and decoder errors go back to the agent. |
 | `UsbScanner` | Kotlin | Builds the device list from `UsbManager`: ids, class, configurations, interfaces, endpoints; with permission also the serial and the raw descriptors (`UsbDeviceConnection.getRawDescriptors()`). |
 | `NativeAgent` / `crates/android` | Kotlin ↔ Rust (JNI) | Thin JSON bridge; Rust calls back `onPermissionRequested` / `onStatusChanged`, USB open/close, and for mirrors `onMirrorStart` / `onVideoFrame` / `onMirrorStats` / `onMirrorStop` (the video output behind the agent's `VideoSink`). |
 | `crates/agent` | Rust | TCP server (dual-stack `[::]` in LAN mode, `127.0.0.1` in ADB-only mode), pairing window (6-digit PIN, 120 s, 3 attempts), paired hosts store, sessions, device registry with diff → `DeviceAdded`/`DeviceRemoved` events, idle timeout; phone displays and mirroring (below). |
+
+**Control over adb** (what the desktop host uses):
+
+```
+adb shell am start -n com.demoz.hubbridge/.ControlActivity --ez on true [--ez auto true] [--ez lan false]
+adb shell content query --uri content://com.demoz.hubbridge.status/state
+```
+
+`--ez auto true` marks an automatic start, which does nothing when the user turned the bridge off;
+`--ez on false` turns it off. The query prints
+`Row: 0 on=true, lan=true, running=true, port=47800, error=`.
 
 **Displays and mirroring in `crates/agent`** (`video.rs`; messages in [PROTOCOL.md](PROTOCOL.md)):
 
@@ -248,6 +262,11 @@ HubBridge/
 │   └── app/src/main/kotlin/com/demoz/hubbridge/
 │       ├── MainActivity.kt    UI
 │       ├── BridgeService.kt   foreground service, locks, NSD, USB events
+│       ├── StartRules.kt      the saved choice and when the bridge starts (pure, JVM tests)
+│       ├── BridgePrefs.kt     the saved choice on disk
+│       ├── BootReceiver.kt    start after a boot or an update; the "tap to turn it on" notification
+│       ├── ControlActivity.kt adb: turn the bridge on or off (DUMP only)
+│       ├── StatusProvider.kt  adb: the bridge's state (DUMP only)
 │       ├── UsbScanner.kt      UsbManager → JSON
 │       ├── DisplayWatcher.kt  presentation displays → JSON
 │       ├── Mirror*.kt         video output on the monitor: window, decoder, running streams

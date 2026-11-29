@@ -54,7 +54,7 @@ class MainActivity : Activity() {
         status = label(15f)
         startLan = button("Start: Wi-Fi/LAN + ADB") { ensureNotifications(); BridgeService.send(this, BridgeService.ACTION_START, lan = true) }
         startAdb = button("Start: ADB only (localhost)") { ensureNotifications(); BridgeService.send(this, BridgeService.ACTION_START, lan = false) }
-        pair = button("Pair a new computer") { BridgeService.send(this, BridgeService.ACTION_PAIR) }
+        pair = button("Pair a new computer") { ensureNotifications(); BridgeService.send(this, BridgeService.ACTION_PAIR) }
         pinView = label(34f, bold = true).apply { typeface = Typeface.MONOSPACE }
         stop = button("Stop") { BridgeService.send(this, BridgeService.ACTION_STOP) }
         label(18f, bold = true).text = "USB devices"

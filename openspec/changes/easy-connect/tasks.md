@@ -62,7 +62,7 @@ Rules for every task:
 
 ## 2. Phone: saved choice, start after boot and update, adb entry points (stage 1)
 
-- [ ] 2.1 Add `android/app/src/main/kotlin/com/demoz/hubbridge/StartRules.kt` (no Android types).
+- [x] 2.1 Add `android/app/src/main/kotlin/com/demoz/hubbridge/StartRules.kt` (no Android types).
   - It holds `data class Saved(on: Boolean, lan: Boolean)`, `enum Trigger` (`BOOT`, `PACKAGE_REPLACED`,
     `STICKY_RESTART`, `USER_ON`, `USER_OFF`, `ADB_AUTO`, `ADB_START`, `ADB_STOP`, `RESUME_TAP`, `PAIR`) and
     `fun decide(trigger, saved, mode: Boolean?) -> Decision(start: Boolean, stop: Boolean, saved: Saved)`,
@@ -70,7 +70,7 @@ Rules for every task:
   - Add `StartRulesTest.kt` with one test per row, plus: automatic start while off stays off, Stop then boot does
     not start, adb start with a mode saves that mode, and a new install is off with LAN.
   - Verify: `./gradlew testDebugUnitTest` passes.
-- [ ] 2.2 Add `BridgePrefs.kt` (`SharedPreferences("bridge")`, `load(): Saved`, `save(Saved)`) and route every
+- [x] 2.2 Add `BridgePrefs.kt` (`SharedPreferences("bridge")`, `load(): Saved`, `save(Saved)`) and route every
   start and stop in `BridgeService.onStartCommand` through `StartRules`.
   - The intent action maps to a `Trigger`. A null intent is `STICKY_RESTART`: start in the saved mode if on,
     else `stopSelf()` + `START_NOT_STICKY`. `ACTION_STOP` saves off.
@@ -78,7 +78,7 @@ Rules for every task:
     `PAIR`.
   - Keep `lastError` and add `lastErrorKind` (`PORT_BUSY`, `START_REFUSED`).
   - Verify: `./gradlew assembleDebug` builds, and `StartRulesTest` still passes.
-- [ ] 2.3 Add `BootReceiver.kt` and wire it in the manifest.
+- [x] 2.3 Add `BootReceiver.kt` and wire it in the manifest.
   - Manifest: `RECEIVE_BOOT_COMPLETED`; a receiver `exported="true"` with intent filters for
     `android.intent.action.BOOT_COMPLETED` and `android.intent.action.MY_PACKAGE_REPLACED` only.
   - When `StartRules` says start, the receiver:
@@ -90,7 +90,7 @@ Rules for every task:
     posts the resume notification with the port-busy text.
   - Verify: `./gradlew assembleDebug`, and `aapt2 dump xmltree` (or `apkanalyzer manifest print`) on the APK
     shows the receiver with exactly those two actions and the permission.
-- [ ] 2.4 Add `ControlActivity.kt` (D4).
+- [x] 2.4 Add `ControlActivity.kt` (D4).
   - Manifest: `exported="true"`, `android:permission="android.permission.DUMP"`,
     `android:theme="@android:style/Theme.NoDisplay"`, `excludeFromRecents="true"`, `noHistory="true"`.
   - It reads the extras `on`, `lan` (only if present), `auto` and maps them to `ADB_AUTO` / `ADB_START` /
@@ -98,18 +98,18 @@ Rules for every task:
     starts pairing.
   - Verify: `./gradlew assembleDebug`. A JVM test of the extras → `Trigger` mapping lives in
     `StartRulesTest` (the mapping is a pure function in `StartRules.kt`).
-- [ ] 2.5 Add `StatusProvider.kt`.
+- [x] 2.5 Add `StatusProvider.kt`.
   - Manifest: authority `com.demoz.hubbridge.status`, `exported="true"`,
     `readPermission="android.permission.DUMP"`, no `writePermission`, so writes are refused.
   - `query` returns one row with the columns `on`, `lan`, `running`, `port`, `error`, from `BridgePrefs` and
     `BridgeService`. The other methods throw `UnsupportedOperationException`.
   - Verify: `./gradlew assembleDebug`. The output format that the host parses gets a test in 3.4.
-- [ ] 2.6 NSD follows Wi-Fi (D2 context, R11).
+- [x] 2.6 NSD follows Wi-Fi (D2 context, R11).
   - In `BridgeService` in LAN mode, register a `ConnectivityManager.NetworkCallback` for `TRANSPORT_WIFI`.
   - `onAvailable` re-registers NSD (unregister, then register with the same port, id and name), at most once
     per second. Unregister the callback in `onDestroy` and when switching to ADB-only.
   - Verify: `./gradlew assembleDebug`. Hardware check in 6.2.
-- [ ] 2.7 Update `docs/ARCHITECTURE.md` §1.
+- [x] 2.7 Update `docs/ARCHITECTURE.md` §1.
   - In the `BridgeService` / `MainActivity` rows and the repository layout, add `BootReceiver`,
     `ControlActivity`, `StatusProvider`, `StartRules` and the saved choice.
   - Add the adb commands
