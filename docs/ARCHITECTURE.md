@@ -106,6 +106,10 @@ Java `UsbDeviceConnection` API does not offer at all, without a JNI hop per pack
 - Step 1 front end is the `hubbridge` CLI (`discover`, `pair`, `info`, `devices`, `grant`,
   `ping`, `watch`, `adb`, `install-apk`, `phone-start`, `phone-status`, `agents`, `forget`, `usb`, `serial`,
   `displays`, `mirror`).
+- The adb server (`adb/server.rs`): before an adb command, when nothing listens on its port, macOS
+  starts it with `adb start-server` as a process responsible for itself
+  (`responsibility_spawnattrs_setdisclaim`), so its Local Network permission is its own and
+  outlives HubBridge. A running server is never stopped; Windows keeps adb's own implicit start.
 - Control of the phone app over adb (`adb.rs`): `bridge_state` (the status provider, else
   `dumpsys` for an older app), `start_bridge` (grants the background permissions again, then opens
   `ControlActivity`; an older app has none and is only opened) and `allow_background`. An install

@@ -420,7 +420,7 @@ Rules for every task:
 
 ## 8. adb hardening from UniversalKM (stage 3)
 
-- [ ] 8.1 Disclaimed adb server on macOS (D12).
+- [x] 8.1 Disclaimed adb server on macOS (D12).
   - `adb::ensure_server()`: probe `127.0.0.1:<ANDROID_ADB_SERVER_PORT|5037>` (300 ms), cached for 2 s. When
     nothing listens on macOS, `posix_spawn` `adb start-server` with
     `responsibility_spawnattrs_setdisclaim(attr, 1)` from `dlsym(RTLD_DEFAULT, "responsibility_spawnattrs_setdisclaim")`
@@ -433,6 +433,10 @@ Rules for every task:
     - an `#[ignore]` macOS test that runs `ensure_server` against a scratch `ANDROID_ADB_SERVER_PORT` (a free
       port, so the shared server is untouched), checks the port answers, then stops only that scratch server
       with `adb -P <port> kill-server`.
+  - Note (2026-11-30): the ignored test passed with `ADB_MDNS_AUTO_CONNECT=0` for the scratch server (so that
+    it attaches to no phone); the shared server kept its pid and its three transports. The Windows `cargo check`
+    cannot run on this Mac (`ring` needs the MSVC toolchain): CI covers it (9.1). The code is in
+    `crates/host/src/adb/server.rs`.
 - [ ] 8.2 **[Roman]**, only with his OK to restart the shared adb server.
   - Run `adb kill-server`, start the stage-3 window, and allow the macOS Local Network prompt for `adb` if it
     appears. Wait for the phone's Wi-Fi transport, quit the window, then run `adb -s 192.168.1.108:5555 shell true`

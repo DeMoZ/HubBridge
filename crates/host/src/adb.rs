@@ -6,7 +6,10 @@
 //! debugging (`adb pair ip:port code`); after that installs and `adb forward` work while the
 //! phone sits on the hub. The approach follows UniversalKM's proven adb handling.
 //!
-//! We use the user's own adb and its shared server (127.0.0.1:5037) and never kill it.
+//! We use the user's own adb and its shared server (127.0.0.1:5037) and never kill it
+//! (`server`: how it is started on macOS when none runs).
+
+mod server;
 
 use std::net::{Ipv4Addr, SocketAddr};
 use std::path::PathBuf;
@@ -99,6 +102,7 @@ async fn run(serial: Option<&str>, args: &[&str], limit: Duration) -> Result<Out
     let Some(exe) = find_adb() else {
         bail!("adb not found: {}", install_hint())
     };
+    server::ensure_server(&exe).await;
     let mut cmd = Command::new(exe);
     if let Some(s) = serial {
         cmd.args(["-s", s]);
