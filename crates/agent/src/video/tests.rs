@@ -614,7 +614,8 @@ async fn end_by_agent_shutdown() {
 #[tokio::test]
 async fn a_display_removed_while_starting_refuses_the_start() {
     let phone = phone().await;
-    phone.sink.set_start_delay(Duration::from_millis(500));
+    // Long enough that the removal below comes while the start still runs.
+    phone.sink.set_start_delay(Duration::from_secs(2));
     let who = paired(&phone, "mac").await;
     let mut control = session(&phone, &who).await;
     control

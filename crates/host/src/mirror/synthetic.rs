@@ -198,8 +198,18 @@ mod tests {
 
     type Frames = Arc<Mutex<Vec<EncodedFrame>>>;
 
-    /// Run the source, acknowledging every frame at once, for `time`.
-    fn run(source: &mut SyntheticSource, time: Duration) -> (Frames, Gate) {
+    /// The source runs on a thread of its own, which a loaded machine may wake late: wait
+    /// for what it should do, not for a fixed time.
+    fn wait_until(what: &str, mut done: impl FnMut() -> bool) {
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while !done() {
+            assert!(Instant::now() < deadline, "not in time: {what}");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    }
+
+    /// Start the source, acknowledging every frame at once.
+    fn run(source: &mut SyntheticSource) -> (Frames, Gate) {
         let frames = Frames::default();
         let gate = Gate::new();
         let (sink, acks) = (Arc::clone(&frames), gate.clone());
@@ -214,17 +224,16 @@ mod tests {
             sink.lock().unwrap().push(frame);
         });
         source.start(CONFIG, gate.clone(), output).unwrap();
-        std::thread::sleep(time);
         (frames, gate)
     }
 
     #[test]
     fn the_output_is_valid_annex_b() {
         let mut source = SyntheticSource::new(640, 360).with_frame_bytes(500);
-        let (frames, _gate) = run(&mut source, Duration::from_millis(300));
+        let (frames, _gate) = run(&mut source);
+        wait_until("some frames", || frames.lock().unwrap().len() > 5);
         source.stop();
         let frames = frames.lock().unwrap();
-        assert!(frames.len() > 5, "{}", frames.len());
         assert!(frames[0].config);
         let config = h264::validate(&frames[0].data).unwrap();
         assert!(config.has_parameter_sets() && !config.has_slice());
@@ -243,7 +252,8 @@ mod tests {
     fn a_still_source_produces_no_frames() {
         let mut source = SyntheticSource::new(640, 360);
         source.controls().still.store(true, Ordering::Relaxed);
-        let (frames, _gate) = run(&mut source, Duration::from_millis(200));
+        let (frames, _gate) = run(&mut source);
+        std::thread::sleep(Duration::from_millis(200));
         source.request_keyframe();
         std::thread::sleep(Duration::from_millis(100));
         assert!(frames.lock().unwrap().is_empty(), "there is no picture yet");
@@ -253,13 +263,15 @@ mod tests {
     fn a_picture_that_became_still_is_encoded_again_on_request() {
         let mut source = SyntheticSource::new(640, 360);
         let controls = source.controls();
-        let (frames, _gate) = run(&mut source, Duration::from_millis(100));
+        let (frames, _gate) = run(&mut source);
+        wait_until("a picture", || frames.lock().unwrap().len() > 1);
         controls.still.store(true, Ordering::Relaxed);
         std::thread::sleep(Duration::from_millis(600));
         let before = frames.lock().unwrap().len();
         std::thread::sleep(Duration::from_millis(200));
         assert_eq!(frames.lock().unwrap().len(), before);
         source.request_keyframe();
+        wait_until("the picture again", || frames.lock().unwrap().len() > before);
         std::thread::sleep(Duration::from_millis(200));
         let frames = frames.lock().unwrap();
         assert_eq!(frames.len(), before + 1);
@@ -283,7 +295,8 @@ mod tests {
                 }),
             )
             .unwrap();
-        std::thread::sleep(Duration::from_millis(200));
+        // Several captures after the window filled up.
+        wait_until("skipped frames", || gate.skipped() > 3);
         // Nothing is acknowledged: the config frame and two pictures.
         assert_eq!(frames.lock().unwrap().len(), 3);
         assert_eq!(gate.in_flight(), 2);
