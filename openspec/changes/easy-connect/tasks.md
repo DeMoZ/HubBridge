@@ -476,7 +476,9 @@ Rules for every task:
 
   Then push the branch and check that CI's Windows job and the APK job pass.
   - Verify: all are green.
-- [ ] 9.2 Add release notes: an "Easier reconnecting" section in the next `docs/releases/v<version>.md`, before
+  - Note (2026-11-30): the five local checks pass (364 Rust tests, 2 ignored; 33 JVM tests; lint 0 errors).
+    Open: the push and CI, not run (no push in this session).
+- [x] 9.2 Add release notes: an "Easier reconnecting" section in the next `docs/releases/v<version>.md`, before
   the "Install" heading so the update window shows it.
   - It explains: the phone app starts by itself after a reboot and an update, "Turn off" stays off, the window
     reconnects to the phone by any path and says what to press, and the one-time step that phones updated by
